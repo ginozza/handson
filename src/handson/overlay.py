@@ -1,6 +1,6 @@
-"""Snake-border overlay — a translucent animated green border shown around
-the screen while Handson is in control, fading in/out like an agent-mode
-indicator.
+"""Hexagon-border overlay — a translucent green honeycomb frame shown around
+the screen edges while Handson is in control, fading in/out like an
+agent-mode indicator.
 
 Runs as a detached daemon (`handson overlay`), spawned automatically by the
 CLI / MCP / HTTP entry points. It watches the activity file touched by
@@ -17,35 +17,25 @@ import tkinter as tk
 
 from handson import state
 
-MAX_ALPHA = 0.38       # low opacity, like a subtle agent indicator
+MAX_ALPHA = 0.34       # low opacity, like a subtle agent indicator
+SHIMMER = 0.10         # gentle alpha oscillation while active
 FADE_SPEED = 2.0       # alpha units per second
 ACTIVE_SECONDS = state.ACTIVE_SECONDS
-EDGE_MARGIN = 12       # px distance of the snake from the screen edge
-WAVE_AMP = 5.0         # snake amplitude in px
-WAVE_LEN = 110.0       # wavelength in px
-WAVE_SPEED = 2.6       # radians per second (crawl speed)
-STEP = 8               # px between sampled points
+HEX_RADIUS = 8.0       # hexagon circumradius in px
+BAND_IN = 9.0          # inner edge of the hexagon band (px from screen edge)
+BAND_OUT = 31.0        # outer edge of the hexagon band
 TICK_MS = 66
 
 _C = {
     "bright": "#3dff8f",
-    "dim": "#177a44",
-    "faint": "#0d4d2a",
+    "dim": "#1a8a4d",
 }
 _BG = "#ff00ff"  # color-keyed transparent
 
-# (edge, color, width, amp, phase_off, inset)
-# edge: "top" | "bottom" | "left" | "right"
-WAVES = [
-    ("top", _C["bright"], 3, WAVE_AMP, 0.0, 0),
-    ("bottom", _C["bright"], 3, WAVE_AMP, math.pi, 0),
-    ("left", _C["bright"], 3, WAVE_AMP, math.pi / 2, 0),
-    ("right", _C["bright"], 3, WAVE_AMP, -math.pi / 2, 0),
-    ("top", _C["dim"], 1, WAVE_AMP * 0.6, 1.7, 6),
-    ("bottom", _C["dim"], 1, WAVE_AMP * 0.6, 1.7 + math.pi, 6),
-    ("left", _C["dim"], 1, WAVE_AMP * 0.6, 1.7 + math.pi / 2, 6),
-    ("right", _C["dim"], 1, WAVE_AMP * 0.6, 1.7 - math.pi / 2, 6),
-]
+# honeycomb grid metrics for pointy-top hexagons
+DX = math.sqrt(3) * HEX_RADIUS      # ~13.86 horizontal spacing
+DY = 1.5 * HEX_RADIUS               # 12.0 vertical spacing
+ROW_OFFSET = DX / 2
 
 
 def _virtual_screen() -> tuple[int, int, int, int]:
@@ -58,7 +48,20 @@ def _virtual_screen() -> tuple[int, int, int, int]:
     )
 
 
-class SnakeOverlay:
+def _hex_points(cx: float, cy: float, r: float) -> list[float]:
+    """Pointy-top hexagon vertices (flat list for canvas.create_polygon)."""
+    pts: list[float] = []
+    for k in range(6):
+        a = math.radians(90 + 60 * k)
+        pts.extend((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def _nearest_edge_dist(x: float, y: float, w: float, h: float) -> float:
+    return min(x, y, w - x, h - y)
+
+
+class HexOverlay:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.overrideredirect(True)
@@ -74,54 +77,33 @@ class SnakeOverlay:
         self.canvas.pack(fill="both", expand=True)
 
         self.fade = 0.0
-        self.phase = 0.0
-        self._last = time.monotonic()
-        self._items: list[tuple[int, str, float, float, int]] = []
-        self._build_items()
+        self._t0 = time.monotonic()
+        self._last = self._t0
+        self._build_hexes()
         self.root.after(TICK_MS, self._tick)
 
-    def _build_items(self) -> None:
-        m = EDGE_MARGIN
+    def _build_hexes(self) -> None:
+        w, h = self.w, self.h
         c = self.canvas
-        w, h = self.w, self.h
-
-        # faint straight hairline border
-        c.create_line(m, m, w - m, m, fill=_C["faint"], width=1)
-        c.create_line(w - m, m, w - m, h - m, fill=_C["faint"], width=1)
-        c.create_line(w - m, h - m, m, h - m, fill=_C["faint"], width=1)
-        c.create_line(m, h - m, m, m, fill=_C["faint"], width=1)
-
-        for edge, color, width, amp, phase_off, inset in WAVES:
-            item = c.create_line(0, 0, 0, 0, fill=color, width=width, smooth=False)
-            self._items.append((item, edge, amp, phase_off, inset))
-
-    def _edge_coords(self, edge: str, amp: float, phase_off: float, inset: int) -> list[float]:
-        w, h = self.w, self.h
-        m = EDGE_MARGIN + inset
-        phase = self.phase + phase_off
-        pts: list[float] = []
-
-        if edge in ("top", "bottom"):
-            y_base = m if edge == "top" else h - m
-            s = 1.0 if edge == "top" else -1.0
-            x = m
-            while x <= w - m:
-                y = y_base + s * amp * math.sin(2 * math.pi * x / WAVE_LEN + phase)
-                pts.extend((x, y))
-                x += STEP
-        else:
-            x_base = m if edge == "left" else w - m
-            s = 1.0 if edge == "left" else -1.0
-            y = m
-            while y <= h - m:
-                x = x_base + s * amp * math.sin(2 * math.pi * y / WAVE_LEN + phase)
-                pts.extend((x, y))
-                y += STEP
-        return pts
-
-    def _redraw(self) -> None:
-        for item, edge, amp, phase_off, inset in self._items:
-            self.canvas.coords(item, *self._edge_coords(edge, amp, phase_off, inset))
+        row = 0
+        y = BAND_IN + HEX_RADIUS * 0.4
+        while y <= h - BAND_IN - HEX_RADIUS * 0.4:
+            offset = ROW_OFFSET if row % 2 else 0.0
+            x = BAND_IN + HEX_RADIUS * 0.4 + offset
+            while x <= w - BAND_IN - HEX_RADIUS * 0.4:
+                d = _nearest_edge_dist(x, y, w, h)
+                # staggered second ring a bit deeper for a honeycomb feel
+                if BAND_IN <= d <= BAND_OUT:
+                    ring = 0 if d < (BAND_IN + BAND_OUT) / 2 else 1
+                    color = _C["bright"] if ring == 0 else _C["dim"]
+                    c.create_polygon(
+                        *_hex_points(x, y, HEX_RADIUS - ring * 1.5),
+                        fill=color,
+                        outline="",
+                    )
+                x += DX
+            y += DY
+            row += 1
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -136,14 +118,12 @@ class SnakeOverlay:
         else:
             self.fade = max(target, self.fade - step)
 
-        alpha = self.fade * MAX_ALPHA
-        if alpha <= 0.002:
+        if self.fade <= 0.002:
             if float(self.root.attributes("-alpha")) != 0.0:
                 self.root.attributes("-alpha", 0.0)
         else:
-            self.root.attributes("-alpha", alpha)
-            self.phase += WAVE_SPEED * dt
-            self._redraw()
+            shimmer = 1.0 + SHIMMER * math.sin((now - self._t0) * 2.4)
+            self.root.attributes("-alpha", self.fade * MAX_ALPHA * shimmer)
 
         self.root.after(TICK_MS, self._tick)
 
@@ -164,4 +144,4 @@ def main() -> None:
     if not state._acquire_overlay_lock():
         return
     threading.Thread(target=_heartbeat, daemon=True).start()
-    SnakeOverlay().run()
+    HexOverlay().run()

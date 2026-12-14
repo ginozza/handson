@@ -13,6 +13,10 @@ mouse, type on the keyboard, manage windows and run commands on **Windows**.
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](#mcp-server-for-capable-agents)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+![Handson demo](demo.gif)
+
+<sub>A real recording: an agent opens Notepad, centers it on the desktop and types a message — using only Handson tool calls.</sub>
+
 </div>
 
 ---
@@ -37,9 +41,9 @@ everywhere.
 ## Control indicator
 
 Whenever an agent is driving the machine through Handson, a translucent
-green snake-like border fades in around the edges of the screen and fades
-back out a couple of seconds after the last action — the same idea as the
-agent-mode border in ChatGPT's desktop app. It is always-on-top,
+green honeycomb of hexagons fades in along the edges of the screen and
+fades back out a couple of seconds after the last action — the same idea
+as the agent-mode border in ChatGPT's desktop app. It is always-on-top,
 click-through and never steals focus.
 
 The overlay runs as a detached background process (`handson overlay`) that is
@@ -186,6 +190,7 @@ machine (see [Security](#security)).
 | `active_window` | Focused window info |
 | `focus_window` | Bring window to front by title (partial match) |
 | `window_bounds` | Title + bounds of a window |
+| `set_window_bounds` | Move and resize a window |
 | `close_window` | Close a window by title |
 
 </details>
@@ -220,7 +225,7 @@ more reliable.
 |---|---|---|
 | `HANDSON_SHOTS_DIR` | `%TEMP%\handson\shots` | Where `screenshot` saves PNGs |
 | `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay state files |
-| `HANDSON_OVERLAY` | on | Set to `0` to disable the snake border |
+| `HANDSON_OVERLAY` | on | Set to `0` to disable the hexagon border |
 
 ## Security
 
@@ -240,6 +245,7 @@ in:
 ```bash
 uv sync          # install deps
 uv run pytest    # run tests (input actions are mocked; safe to run)
+uv run python demo.py   # record demo.gif (minimizes other windows, restores them)
 ```
 
 Project layout:
@@ -251,9 +257,10 @@ src/handson/
   server.py   MCP server over stdio
   httpd.py    HTTP JSON API (stdlib http.server)
   cli.py      handson CLI
-  overlay.py  snake-border control indicator (tkinter daemon)
+  overlay.py  hexagon-border control indicator (tkinter daemon)
   state.py    activity heartbeat + overlay process management
 tests/        pytest suite
+demo.py       GIF-recording demo
 ```
 
 ## License

@@ -88,3 +88,14 @@ def window_bounds(title: str) -> dict:
     _require_windows()
     w = _find_window(title)
     return _win_dict(w)
+
+
+def set_window_bounds(title: str, left: int, top: int, width: int, height: int) -> dict:
+    """Move and resize a window."""
+    _require_windows()
+    if width <= 0 or height <= 0:
+        raise ValueError("width and height must be positive")
+    w = _find_window(title)
+    w.moveTo(left, top)
+    w.resizeTo(width, height)
+    return _win_dict(w)

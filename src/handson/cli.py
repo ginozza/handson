@@ -4,7 +4,7 @@
   handson call <tool> [json|k=v..]  invoke a tool, print JSON result
   handson serve                     run the MCP server on stdio
   handson http [--host H --port P]  run the HTTP JSON API
-  handson overlay                   run the snake-border overlay (auto-started)
+  handson overlay                   run the hexagon-border overlay (auto-started)
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     http.add_argument("--port", type=int, default=8770)
     http.set_defaults(func=cmd_http)
 
-    sub.add_parser("overlay", help="Run the snake-border overlay (auto-started; for debugging)").set_defaults(func=cmd_overlay)
+    sub.add_parser("overlay", help="Run the hexagon-border overlay (auto-started; for debugging)").set_defaults(func=cmd_overlay)
 
     return p
 

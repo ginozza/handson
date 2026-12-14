@@ -1,7 +1,7 @@
 """Shared state: activity heartbeat and overlay process management.
 
 All surfaces (CLI, MCP, HTTP) funnel through tools.call_tool, which touches
-the activity file. The overlay daemon watches it and shows the snake border
+the activity file. The overlay daemon watches it and shows the hexagon border
 while activity is fresh.
 """
 
@@ -97,7 +97,7 @@ def _acquire_overlay_lock() -> bool:
 
 
 def ensure_overlay() -> bool:
-    """Spawn the snake-border overlay daemon if it isn't running.
+    """Spawn the hexagon-border overlay daemon if it isn't running.
 
     Disabled with HANDSON_OVERLAY=0. Safe to call repeatedly."""
     if os.environ.get("HANDSON_OVERLAY", "").lower() in {"0", "false", "off"}:

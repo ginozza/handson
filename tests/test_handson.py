@@ -22,7 +22,7 @@ def test_registry_has_expected_tools():
         "screenshot", "screen_size", "mouse_position", "mouse_move", "mouse_click",
         "mouse_double_click", "mouse_right_click", "mouse_drag", "scroll",
         "type_text", "press_key", "hotkey", "list_windows", "active_window",
-        "focus_window", "window_bounds", "close_window", "run_command",
+        "focus_window", "window_bounds", "set_window_bounds", "close_window", "run_command",
         "launch_app", "clipboard_get", "clipboard_set", "system_info", "wait",
     }
     assert set(tools.TOOLS) == expected

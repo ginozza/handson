@@ -214,6 +214,21 @@ TOOLS: dict[str, ToolSpec] = {
         parameters=_obj({"title": _s("Window title or substring")}, ["title"]),
         fn=windows.window_bounds,
     ),
+    "set_window_bounds": ToolSpec(
+        name="set_window_bounds",
+        description="Move and resize a window by (partial) title match.",
+        parameters=_obj(
+            {
+                "title": _s("Window title or substring"),
+                "left": _i("Left edge X coordinate"),
+                "top": _i("Top edge Y coordinate"),
+                "width": _i("Window width"),
+                "height": _i("Window height"),
+            },
+            ["title", "left", "top", "width", "height"],
+        ),
+        fn=windows.set_window_bounds,
+    ),
     "close_window": ToolSpec(
         name="close_window",
         description="Close a window by (partial) title match.",
@@ -292,7 +307,7 @@ def get_tool(name: str) -> ToolSpec:
 def call_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
     """Validate and execute a tool. Returns the JSON-serializable result.
 
-    Every call marks activity so the snake-border overlay knows the agent is
+    Every call marks activity so the hexagon-border overlay knows the agent is
     in control; a heartbeat keeps it alive during long-running calls.
     """
     spec = get_tool(name)
