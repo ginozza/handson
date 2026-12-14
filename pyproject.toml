@@ -1,0 +1,28 @@
+[project]
+name = "handson"
+version = "0.1.0"
+description = "Give any AI agent hands on your computer. Local MCP server, CLI and HTTP API for Windows automation: screenshots, mouse, keyboard, windows, shell and clipboard."
+readme = "README.md"
+authors = [
+    { name = "ginozza", email = "jsimancas@unimagdalena.edu.co" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.8,<2",
+    "pillow>=10.0.0",
+    "pyautogui>=0.9.54",
+    "pygetwindow>=0.0.9",
+    "pyperclip>=1.9.0",
+]
+
+[project.scripts]
+handson = "handson.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]

@@ -1,0 +1,26 @@
+"""Keyboard actions built on pyautogui."""
+
+from __future__ import annotations
+
+import pyautogui
+
+pyautogui.FAILSAFE = True
+pyautogui.PAUSE = 0.03
+
+
+def type_text(text: str, interval: float = 0.02) -> dict:
+    pyautogui.write(text, interval=max(0.0, interval))
+    return {"typed": len(text), "chars": text[:200]}
+
+
+def press_key(key: str, presses: int = 1, interval: float = 0.1) -> dict:
+    """Press a single key. Key names: enter, tab, esc, backspace, delete,
+    up/down/left/right, f1-f24, home, end, pageup, pagedown, space, etc."""
+    pyautogui.press(key, presses=presses, interval=interval)
+    return {"key": key, "presses": presses}
+
+
+def hotkey(keys: list[str]) -> dict:
+    """Press a key combination, e.g. keys=["ctrl", "c"]."""
+    pyautogui.hotkey(*keys)
+    return {"hotkey": list(keys)}
