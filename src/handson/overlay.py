@@ -1,6 +1,10 @@
 """Hexagon-border overlay — a translucent green honeycomb frame shown around
-the screen edges while Handson is in control, fading in/out like an
-agent-mode indicator.
+the screen edges while Handson is in control.
+
+Hexagons are slightly rotated, partially clipped by the screen edges (as if
+they continue off-screen), alternate between filled and outline-only, and a
+wave of illumination travels around the border — the same shimmer effect
+used by ChatGPT/Gemini loading indicators.
 
 Runs as a detached daemon (`handson overlay`), spawned automatically by the
 CLI / MCP / HTTP entry points. It watches the activity file touched by
@@ -9,6 +13,7 @@ tools.call_tool and fades the border in while calls are fresh.
 
 from __future__ import annotations
 
+import bisect
 import ctypes
 import math
 import threading
@@ -17,25 +22,27 @@ import tkinter as tk
 
 from handson import state
 
-MAX_ALPHA = 0.34       # low opacity, like a subtle agent indicator
-SHIMMER = 0.10         # gentle alpha oscillation while active
+MAX_ALPHA = 0.36       # low opacity, like a subtle agent indicator
+SHIMMER = 0.08         # gentle alpha oscillation while active
 FADE_SPEED = 2.0       # alpha units per second
 ACTIVE_SECONDS = state.ACTIVE_SECONDS
-HEX_RADIUS = 8.0       # hexagon circumradius in px
-BAND_IN = 9.0          # inner edge of the hexagon band (px from screen edge)
-BAND_OUT = 31.0        # outer edge of the hexagon band
+
+HEX_R = 9.0            # hexagon circumradius in px
+ROT_BASE = 18.0        # base rotation in degrees
+DX = math.sqrt(3) * HEX_R      # horizontal grid spacing
+DY = 1.5 * HEX_R               # vertical grid spacing
+ROW_OFFSET = DX / 2
+
+BAND_OUT = 30.0        # hexagons kept while their center is this close to an edge
+WAVE_SPEED = 1400.0    # px/s — illumination wave speed along the perimeter
+WAVE_WINDOW = 130.0    # half-width of the lit zone
 TICK_MS = 66
 
-_C = {
-    "bright": "#3dff8f",
-    "dim": "#1a8a4d",
-}
+_FILL_DIM = "#1a8a4d"
+_FILL_LIT = "#c9ffe0"
+_LINE_DIM = "#1a8a4d"
+_LINE_LIT = "#a4ffc9"
 _BG = "#ff00ff"  # color-keyed transparent
-
-# honeycomb grid metrics for pointy-top hexagons
-DX = math.sqrt(3) * HEX_RADIUS      # ~13.86 horizontal spacing
-DY = 1.5 * HEX_RADIUS               # 12.0 vertical spacing
-ROW_OFFSET = DX / 2
 
 
 def _virtual_screen() -> tuple[int, int, int, int]:
@@ -48,17 +55,32 @@ def _virtual_screen() -> tuple[int, int, int, int]:
     )
 
 
-def _hex_points(cx: float, cy: float, r: float) -> list[float]:
-    """Pointy-top hexagon vertices (flat list for canvas.create_polygon)."""
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else hi if v > hi else v
+
+
+def _arc_pos(x: float, y: float, w: float, h: float) -> float:
+    """Position along the perimeter, clockwise from top-left corner.
+
+    Order: top L->R, right T->B, bottom R->L, left B->T.
+    """
+    dl, dt, dr, db = x, y, w - x, h - y
+    m = min(dl, dt, dr, db)
+    if m == dt:
+        return _clamp(x, 0, w)
+    if m == dr:
+        return w + _clamp(y, 0, h)
+    if m == db:
+        return w + h + (w - _clamp(x, 0, w))
+    return 2 * w + h + (h - _clamp(y, 0, h))
+
+
+def _hex_points(cx: float, cy: float, r: float, angle_deg: float) -> list[float]:
     pts: list[float] = []
     for k in range(6):
-        a = math.radians(90 + 60 * k)
+        a = math.radians(angle_deg + 60 * k)
         pts.extend((cx + r * math.cos(a), cy + r * math.sin(a)))
     return pts
-
-
-def _nearest_edge_dist(x: float, y: float, w: float, h: float) -> float:
-    return min(x, y, w - x, h - y)
 
 
 class HexOverlay:
@@ -72,13 +94,19 @@ class HexOverlay:
         vx, vy, vw, vh = _virtual_screen()
         self.root.geometry(f"{vw}x{vh}+{vx}+{vy}")
         self.w, self.h = vw, vh
+        self.perimeter = 2 * (vw + vh)
 
         self.canvas = tk.Canvas(self.root, bg=_BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
 
         self.fade = 0.0
-        self._t0 = time.monotonic()
-        self._last = self._t0
+        self._wave_t = 0.0
+        self._last = time.monotonic()
+        self._t0 = self._last
+
+        # hexes: list of dicts sorted by arc position for wave lookup
+        self._hexes: list[dict] = []
+        self._lit: set[int] = set()
         self._build_hexes()
         self.root.after(TICK_MS, self._tick)
 
@@ -86,24 +114,82 @@ class HexOverlay:
         w, h = self.w, self.h
         c = self.canvas
         row = 0
-        y = BAND_IN + HEX_RADIUS * 0.4
-        while y <= h - BAND_IN - HEX_RADIUS * 0.4:
+        y = -HEX_R
+        while y <= h + HEX_R:
             offset = ROW_OFFSET if row % 2 else 0.0
-            x = BAND_IN + HEX_RADIUS * 0.4 + offset
-            while x <= w - BAND_IN - HEX_RADIUS * 0.4:
-                d = _nearest_edge_dist(x, y, w, h)
-                # staggered second ring a bit deeper for a honeycomb feel
-                if BAND_IN <= d <= BAND_OUT:
-                    ring = 0 if d < (BAND_IN + BAND_OUT) / 2 else 1
-                    color = _C["bright"] if ring == 0 else _C["dim"]
-                    c.create_polygon(
-                        *_hex_points(x, y, HEX_RADIUS - ring * 1.5),
-                        fill=color,
-                        outline="",
-                    )
+            x = -HEX_R + offset
+            col = 0
+            while x <= w + HEX_R:
+                d = min(x, y, w - x, h - y)
+                inside = -HEX_R - 2 <= x <= w + HEX_R + 2 and -HEX_R - 2 <= y <= h + HEX_R + 2
+                if inside and d < BAND_OUT:
+                    # deterministic small rotation jitter per cell
+                    jitter = ((col * 31 + row * 17) % 7 - 3) * 1.6
+                    angle = ROT_BASE + jitter
+                    filled = (col + row) % 2 == 0
+                    pts = _hex_points(x, y, HEX_R, angle)
+                    if filled:
+                        item = c.create_polygon(
+                            *pts, fill=_FILL_DIM, outline=""
+                        )
+                    else:
+                        item = c.create_polygon(
+                            *pts, fill=_BG, outline=_LINE_DIM, width=1
+                        )
+                    self._hexes.append({
+                        "item": item,
+                        "s": _arc_pos(_clamp(x, 0, w), _clamp(y, 0, h), w, h),
+                        "filled": filled,
+                        "lit": False,
+                    })
                 x += DX
+                col += 1
             y += DY
             row += 1
+
+        self._hexes.sort(key=lambda e: e["s"])
+        self._ss = [e["s"] for e in self._hexes]
+
+    def _wave_lit_ids(self) -> set[int]:
+        """Item ids inside the illumination window around the wave head."""
+        head = self._wave_t % self.perimeter
+        P = self.perimeter
+        q0 = (head - WAVE_WINDOW) % P
+        q1 = (head + WAVE_WINDOW) % P
+        spans = [(q0, q1)] if q0 <= q1 else [(q0, P), (0.0, q1)]
+        ids = set()
+        for r0, r1 in spans:
+            i0 = bisect.bisect_left(self._ss, r0)
+            i1 = bisect.bisect_right(self._ss, r1)
+            for e in self._hexes[i0:i1]:
+                ids.add(e["item"])
+        return ids
+
+    def _apply_wave(self, lit_ids: set[int]) -> None:
+        c = self.canvas
+        # turn off previously lit hexagons that are no longer lit
+        for item in self._lit - lit_ids:
+            e = self._by_item[item]
+            if e["filled"]:
+                c.itemconfig(item, fill=_FILL_DIM)
+            else:
+                c.itemconfig(item, outline=_LINE_DIM)
+            e["lit"] = False
+        # turn on newly lit hexagons
+        for item in lit_ids - self._lit:
+            e = self._by_item[item]
+            if e["filled"]:
+                c.itemconfig(item, fill=_FILL_LIT)
+            else:
+                c.itemconfig(item, outline=_LINE_LIT)
+            e["lit"] = True
+        self._lit = lit_ids
+
+    @property
+    def _by_item(self) -> dict[int, dict]:
+        if not hasattr(self, "_by_item_cache"):
+            self._by_item_cache = {e["item"]: e for e in self._hexes}
+        return self._by_item_cache
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -121,9 +207,14 @@ class HexOverlay:
         if self.fade <= 0.002:
             if float(self.root.attributes("-alpha")) != 0.0:
                 self.root.attributes("-alpha", 0.0)
+                # reset lit state so the wave restarts cleanly next time
+                if self._lit:
+                    self._apply_wave(set())
         else:
+            self._wave_t += WAVE_SPEED * dt
             shimmer = 1.0 + SHIMMER * math.sin((now - self._t0) * 2.4)
             self.root.attributes("-alpha", self.fade * MAX_ALPHA * shimmer)
+            self._apply_wave(self._wave_lit_ids())
 
         self.root.after(TICK_MS, self._tick)
 

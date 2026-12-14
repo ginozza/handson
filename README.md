@@ -41,10 +41,13 @@ everywhere.
 ## Control indicator
 
 Whenever an agent is driving the machine through Handson, a translucent
-green honeycomb of hexagons fades in along the edges of the screen and
-fades back out a couple of seconds after the last action — the same idea
-as the agent-mode border in ChatGPT's desktop app. It is always-on-top,
-click-through and never steals focus.
+green honeycomb fades in along the edges of the screen and fades back out
+a couple of seconds after the last action. The hexagons are slightly
+rotated, partially clipped by the screen edges as if they continued
+off-screen, alternate between filled and outline-only, and a wave of
+illumination travels around the border — the same shimmer used by
+ChatGPT/Gemini loading indicators. It is always-on-top, click-through and
+never steals focus.
 
 The overlay runs as a detached background process (`handson overlay`) that is
 auto-started by `handson call`, `handson serve` and `handson http`. Disable it
