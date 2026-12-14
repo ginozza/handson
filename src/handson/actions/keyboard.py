@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pyautogui
 
 pyautogui.FAILSAFE = True
@@ -24,3 +26,15 @@ def hotkey(keys: list[str]) -> dict:
     """Press a key combination, e.g. keys=["ctrl", "c"]."""
     pyautogui.hotkey(*keys)
     return {"hotkey": list(keys)}
+
+
+def focus_step(direction: str = "next", count: int = 1, interval: float = 0.15) -> dict:
+    """Move focus between UI controls with Tab / Shift+Tab."""
+    if direction not in ("next", "prev"):
+        raise ValueError("direction must be 'next' or 'prev'")
+    count = max(1, min(int(count), 100))
+    combo = ["shift", "tab"] if direction == "prev" else ["tab"]
+    for _ in range(count):
+        pyautogui.hotkey(*combo)
+        time.sleep(max(0.0, interval))
+    return {"direction": direction, "steps": count}

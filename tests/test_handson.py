@@ -19,11 +19,15 @@ from handson.cli import _parse_call_args
 
 def test_registry_has_expected_tools():
     expected = {
-        "screenshot", "screen_size", "mouse_position", "mouse_move", "mouse_click",
+        "screenshot", "screen_size", "screen_text", "find_on_screen", "screen_diff",
+        "mouse_position", "mouse_move", "mouse_click",
         "mouse_double_click", "mouse_right_click", "mouse_drag", "scroll",
-        "type_text", "press_key", "hotkey", "list_windows", "active_window",
-        "focus_window", "window_bounds", "set_window_bounds", "close_window", "run_command",
-        "launch_app", "clipboard_get", "clipboard_set", "system_info", "wait",
+        "type_text", "press_key", "hotkey", "focus_step",
+        "list_windows", "active_window",
+        "focus_window", "window_bounds", "set_window_bounds", "close_window",
+        "run_command", "launch_app", "clipboard_get", "clipboard_set",
+        "paste_text", "wait_for", "control_status", "run_batch",
+        "system_info", "wait",
     }
     assert set(tools.TOOLS) == expected
 

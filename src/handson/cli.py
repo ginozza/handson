@@ -5,6 +5,8 @@
   handson serve                     run the MCP server on stdio
   handson http [--host H --port P]  run the HTTP JSON API
   handson overlay                   run the hexagon-border overlay (auto-started)
+  handson batch [json|@file|-]      run a batch of tool calls
+  handson install-agent <name>      write MCP config (claude|cursor|windsurf|codex)
 """
 
 from __future__ import annotations
@@ -84,6 +86,39 @@ def cmd_overlay(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_batch(ns: argparse.Namespace) -> int:
+    """Run a JSON array of {tool, arguments} calls.
+
+    Input: positional JSON string, @path/to/file.json, or stdin.
+    """
+    raw = ns.calls
+    if raw is None or raw == "-":
+        raw = sys.stdin.read()
+    elif raw.startswith("@"):
+        raw = open(raw[1:], encoding="utf-8").read()
+    calls = json.loads(raw)
+    if not isinstance(calls, list):
+        raise SystemExit("batch input must be a JSON array of {tool, arguments}")
+    result = tools.call_tool("run_batch", {"calls": calls})
+    print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
+    return 0 if result.get("errors", 0) == 0 else 1
+
+
+def cmd_install_agent(ns: argparse.Namespace) -> int:
+    from handson import agents
+
+    if ns.agent == "list":
+        print("\n".join(agents.list_agents()))
+        return 0
+    try:
+        res = agents.install(ns.agent, command=ns.command, args=ns.args)
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
+    print(json.dumps({"ok": True, **res}, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="handson",
@@ -112,10 +147,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("overlay", help="Run the hexagon-border overlay (auto-started; for debugging)").set_defaults(func=cmd_overlay)
 
+    batch = sub.add_parser("batch", help="Run a JSON array of tool calls")
+    batch.add_argument("calls", nargs="?", default=None,
+                       help="JSON array, @file.json, or '-' for stdin")
+    batch.set_defaults(func=cmd_batch)
+
+    inst = sub.add_parser("install-agent", help="Write MCP config for an agent (claude|cursor|windsurf|codex|list)")
+    inst.add_argument("agent")
+    inst.add_argument("--command", default=None, help="Override the handson command")
+    inst.add_argument("--args", nargs="*", default=None, help="Override args (default: serve)")
+    inst.set_defaults(func=cmd_install_agent)
+
     return p
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ns = build_parser().parse_args()
     sys.exit(ns.func(ns))
 

@@ -29,3 +29,17 @@ def wait(seconds: float) -> dict:
     seconds = max(0.0, min(float(seconds), 300.0))
     time.sleep(seconds)
     return {"waited": seconds}
+
+
+def control_status() -> dict:
+    """Report whether Handson currently has control of the desktop."""
+    from handson import state
+
+    age = state.activity_age()
+    return {
+        "in_control": age is not None and age < state.ACTIVE_SECONDS,
+        "idle_seconds": round(age, 2) if age is not None else None,
+        "overlay_running": state.overlay_is_running(),
+        "current_action": state.read_status(),
+        "state_dir": str(state.state_dir()),
+    }

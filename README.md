@@ -109,9 +109,10 @@ command = "uv"
 args = ["run", "--directory", "C:/path/to/handson", "handson", "serve"]
 ```
 
-The agent then gets 23 tools (`screenshot`, `mouse_click`, `type_text`,
-`run_command`, …). Screenshots are returned **inline as images**, so
-vision-capable agents can see the desktop directly.
+The agent then gets 32 tools (`screenshot`, `screen_text`, `mouse_click`,
+`type_text`, `run_command`, `wait_for`, …). Screenshots are returned
+**inline as images**, so vision-capable agents can see the desktop
+directly — and lightweight agents can use `screen_text` (OCR) instead.
 
 ### 2. CLI — for agents that can run shell commands
 
@@ -156,6 +157,9 @@ machine (see [Security](#security)).
 |---|---|
 | `screenshot` | Capture screen or `region=[x,y,w,h]` → PNG file (+ inline image over MCP) |
 | `screen_size` | Virtual screen size across all monitors |
+| `screen_text` | OCR the screen/region → all visible text with positions (offline, no vision model needed) |
+| `find_on_screen` | Locate text via OCR → click-ready `{x, y}` coordinates |
+| `screen_diff` | Compare two screenshots → change ratio + bounding box |
 
 </details>
 
@@ -179,8 +183,10 @@ machine (see [Security](#security)).
 | Tool | Description |
 |---|---|
 | `type_text` | Type a string at current focus |
+| `paste_text` | Insert any Unicode text (accents, emoji, CJK) via clipboard + Ctrl+V |
 | `press_key` | Single key: `enter`, `tab`, `f5`, `up`… |
 | `hotkey` | Combination: `["ctrl","c"]`, `["alt","f4"]`… |
+| `focus_step` | Tab / Shift+Tab navigation between UI controls |
 
 </details>
 
@@ -206,6 +212,9 @@ machine (see [Security](#security)).
 | `run_command` | `cmd /c` or `powershell -NoProfile -Command`, timeout, cwd |
 | `launch_app` | Start a program in the background |
 | `clipboard_get` / `clipboard_set` | Read/write clipboard text |
+| `wait_for` | Block until a window appears/disappears, text shows (OCR), or a file exists |
+| `control_status` | Is Handson in control right now? Overlay state + current action |
+| `run_batch` | Run up to 50 tool calls in one request |
 | `system_info` | OS, Python, screen, cursor |
 | `wait` | Sleep (≤ 300 s) between UI steps |
 
@@ -220,28 +229,80 @@ machine (see [Security](#security)).
 5. `screenshot` again — verify. Repeat.
 
 Small `wait` calls (0.3–1 s) after window switches make GUI automation far
-more reliable.
+more reliable. For non-vision agents prefer `screen_text` / `find_on_screen`
+(OCR) over screenshots — it is much cheaper in tokens.
+
+## Batch calls
+
+```bash
+# CLI: JSON array, @file.json, or stdin
+echo '[{"tool":"screen_size","arguments":{}},{"tool":"mouse_position","arguments":{}}]' | handson batch -
+
+# Or the run_batch tool over MCP/HTTP — up to 50 calls per request,
+# errors are collected per call and execution continues.
+```
+
+## Agent onboarding
+
+```bash
+handson install-agent claude     # ~/.claude.json
+handson install-agent cursor     # ~/.cursor/mcp.json
+handson install-agent windsurf   # ~/.codeium/windsurf/mcp_config.json
+handson install-agent codex      # ~/.codex/config.toml
+handson install-agent list
+```
 
 ## Configuration
+
+Environment variables:
 
 | Env var | Default | Purpose |
 |---|---|---|
 | `HANDSON_SHOTS_DIR` | `%TEMP%\handson\shots` | Where `screenshot` saves PNGs |
-| `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay state files |
+| `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay/audit state files |
 | `HANDSON_OVERLAY` | on | Set to `0` to disable the hexagon border |
+| `HANDSON_HTTP_TOKEN` | — | Bearer token required by the HTTP API |
+
+Config file `~/.handson/config.json` (all keys optional):
+
+```json
+{
+  "allowed_tools": ["screenshot", "mouse_click", "type_text"],
+  "denied_tools": ["run_command"],
+  "dangerous_tools": ["close_window"],
+  "http_token": "change-me",
+  "audit_log": true
+}
+```
+
+- `allowed_tools` — if set, **only** these tools may run (allowlist).
+- `denied_tools` — tools that always raise `PermissionError`.
+- `dangerous_tools` — tools that require `"confirm": true` in the arguments
+  before executing. `run_command` additionally auto-requires confirmation
+  for destructive patterns (`rm -rf`, `format`, `shutdown`, …).
+- `audit_log` — every call is appended to `~/.handson/audit.jsonl`
+  (timestamp, tool, args summary, duration). Set `false` to disable.
 
 ## Security
 
 Handson is a **skeleton key**: `run_command`, `type_text` and the mouse tools
-give whoever can reach the API full control of the machine. Mitigations built
-in:
+give whoever can reach the API full control of the machine. Mitigations:
 
-- The HTTP API binds to **127.0.0.1** by default — only local processes can
-  call it. Use `--host 0.0.0.0` only on trusted networks, and prefer an SSH
-  tunnel or VPN for remote agents.
-- There is no authentication layer yet — treat localhost access as root.
+- The HTTP API binds to **127.0.0.1** by default. Set `http_token` (env or
+  config) to require `Authorization: Bearer <token>` on `/call` and `/tools`.
+- `allowed_tools` / `denied_tools` restrict what any agent can invoke.
+- `dangerous_tools` + destructive-command detection force an explicit
+  `"confirm": true` re-call for risky actions.
+- Every call is written to `audit.jsonl` — review what agents did.
 - `run_command` is intentionally unrestricted (that is the point); run
   Handson only on machines you control.
+
+## Standalone binary
+
+```bash
+uv run --with pyinstaller pyinstaller handson.spec
+# produces dist/handson.exe — no Python needed for agents that just exec it
+```
 
 ## Development
 
@@ -255,15 +316,19 @@ Project layout:
 
 ```
 src/handson/
-  actions/    screen, mouse, keyboard, windows, shell, clipboard, system
-  tools.py    single tool registry (drives MCP + CLI + HTTP)
+  actions/    screen, mouse, keyboard, windows, shell, clipboard, system,
+              ocr, diff, waitfor
+  tools.py    single tool registry (drives MCP + CLI + HTTP) + enforcement
   server.py   MCP server over stdio
-  httpd.py    HTTP JSON API (stdlib http.server)
-  cli.py      handson CLI
-  overlay.py  hexagon-border control indicator (tkinter daemon)
-  state.py    activity heartbeat + overlay process management
+  httpd.py    HTTP JSON API (stdlib http.server, optional bearer token)
+  cli.py      handson CLI (call, batch, install-agent, serve, http, overlay)
+  agents.py   MCP config installer for claude/cursor/windsurf/codex
+  config.py   ~/.handson/config.json: allow/deny, dangerous, token, audit
+  overlay.py  hexagon-border control indicator (tkinter daemon + status + chime)
+  state.py    activity heartbeat, status, screenshots, overlay management
 tests/        pytest suite
 demo.py       GIF-recording demo
+handson.spec  PyInstaller spec for a standalone exe
 ```
 
 ## License

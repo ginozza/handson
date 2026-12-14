@@ -49,6 +49,62 @@ def touch_overlay_alive() -> None:
     _overlay_alive_path().touch()
 
 
+def status_path() -> Path:
+    return state_dir() / "status"
+
+
+def write_status(text: str) -> None:
+    """What the agent is currently doing — shown by the overlay."""
+    try:
+        status_path().write_text(text[:120], encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_status() -> str:
+    try:
+        return status_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def clear_status() -> None:
+    try:
+        status_path().unlink()
+    except OSError:
+        pass
+
+
+def last_shots_path() -> Path:
+    return state_dir() / "last_shots.json"
+
+
+def record_screenshot(path: str) -> None:
+    """Track the two most recent screenshots for screen_diff."""
+    import json
+
+    try:
+        p = last_shots_path()
+        shots = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+        shots = [s for s in shots if Path(s).exists()]
+        shots.append(path)
+        shots = shots[-2:]
+        p.write_text(json.dumps(shots), encoding="utf-8")
+    except (OSError, json.JSONDecodeError):
+        pass
+
+
+def last_screenshots() -> list[str]:
+    import json
+
+    try:
+        p = last_shots_path()
+        shots = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+        return [s for s in shots if Path(s).exists()][-2:]
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
 def overlay_is_running() -> bool:
     try:
         return time.time() - _overlay_alive_path().stat().st_mtime < OVERLAY_ALIVE_SECONDS

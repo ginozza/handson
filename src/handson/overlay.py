@@ -16,6 +16,7 @@ from __future__ import annotations
 import bisect
 import ctypes
 import math
+import sys
 import threading
 import time
 import tkinter as tk
@@ -103,11 +104,19 @@ class HexOverlay:
         self._wave_t = 0.0
         self._last = time.monotonic()
         self._t0 = self._last
+        self._was_active = False
+        self._status_text = ""
 
         # hexes: list of dicts sorted by arc position for wave lookup
         self._hexes: list[dict] = []
         self._lit: set[int] = set()
         self._build_hexes()
+
+        # status label near the bottom edge, above the hexagon band
+        self._status_item = self.canvas.create_text(
+            self.w // 2, self.h - 46,
+            text="", fill="#3dff8f", font=("Segoe UI", 10),
+        )
         self.root.after(TICK_MS, self._tick)
 
     def _build_hexes(self) -> None:
@@ -197,7 +206,13 @@ class HexOverlay:
         self._last = now
 
         age = state.activity_age()
-        target = 1.0 if age is not None and age < ACTIVE_SECONDS else 0.0
+        active = age is not None and age < ACTIVE_SECONDS
+        target = 1.0 if active else 0.0
+
+        if active and not self._was_active:
+            _chime()
+        self._was_active = active
+        self._update_status()
         step = FADE_SPEED * dt
         if self.fade < target:
             self.fade = min(target, self.fade + step)
@@ -218,8 +233,28 @@ class HexOverlay:
 
         self.root.after(TICK_MS, self._tick)
 
+    def _update_status(self) -> None:
+        text = state.read_status()
+        if text != self._status_text:
+            self._status_text = text
+            label = f"handson: {text}" if text else ""
+            self.canvas.itemconfig(self._status_item, text=label)
+
     def run(self) -> None:
         self.root.mainloop()
+
+
+def _chime() -> None:
+    """Soft two-tone blip when Handson takes control (Windows only)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import winsound
+
+        winsound.Beep(880, 45)
+        winsound.Beep(1320, 45)
+    except Exception:
+        pass
 
 
 def _heartbeat() -> None:
@@ -232,6 +267,9 @@ def _heartbeat() -> None:
 
 
 def main() -> None:
+    if sys.platform != "win32":
+        print("handson overlay is currently Windows-only", file=sys.stderr)
+        return
     if not state._acquire_overlay_lock():
         return
     threading.Thread(target=_heartbeat, daemon=True).start()

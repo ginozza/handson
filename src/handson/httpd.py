@@ -7,7 +7,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from handson import __version__, tools
+from handson import __version__, config, tools
 
 MAX_BODY = 1_000_000
 
@@ -30,11 +30,30 @@ def make_handler():
                 return {}
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
+        def _authorized(self, qs: dict | None = None) -> bool:
+            token = config.http_token()
+            if not token:
+                return True
+            auth = self.headers.get("Authorization", "")
+            if auth == f"Bearer {token}":
+                return True
+            if qs and qs.get("token", [""])[0] == token:
+                return True
+            return False
+
+        def _deny(self) -> None:
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+
         def do_GET(self) -> None:  # noqa: N802
             url = urlparse(self.path)
             if url.path == "/health":
                 self._send_json(200, {"ok": True, "handson": __version__})
-            elif url.path == "/tools":
+                return
+            qs = parse_qs(url.query)
+            if not self._authorized(qs):
+                self._deny()
+                return
+            if url.path == "/tools":
                 self._send_json(
                     200,
                     {
@@ -63,6 +82,9 @@ def make_handler():
 
         def do_POST(self) -> None:  # noqa: N802
             url = urlparse(self.path)
+            if url.path == "/call" and not self._authorized():
+                self._deny()
+                return
             if url.path == "/call":
                 try:
                     body = self._read_json()

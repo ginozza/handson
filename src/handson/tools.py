@@ -7,11 +7,12 @@ three surfaces stay in sync automatically.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from handson import state
-from handson.actions import clipboard, keyboard, mouse, screen, shell, system, windows
+from handson import config, state
+from handson.actions import clipboard, diff, keyboard, mouse, ocr, screen, shell, system, waitfor, windows
 
 
 @dataclass
@@ -80,6 +81,53 @@ TOOLS: dict[str, ToolSpec] = {
         description="Return the virtual screen size in pixels (all monitors).",
         parameters=_obj({}),
         fn=screen.screen_size,
+    ),
+    "screen_text": ToolSpec(
+        name="screen_text",
+        description=(
+            "OCR the screen (or a region) and return all visible text with "
+            "positions. Cheaper than sending a screenshot to a vision model."
+        ),
+        parameters=_obj(
+            {
+                "region": REGION,
+                "min_score": _n("Minimum OCR confidence 0-1", default=0.5),
+            }
+        ),
+        fn=ocr.screen_text,
+    ),
+    "find_on_screen": ToolSpec(
+        name="find_on_screen",
+        description=(
+            "Find text visible on screen via OCR. Returns match(es) with "
+            "center coordinates ready for mouse_click."
+        ),
+        parameters=_obj(
+            {
+                "query": _s("Text to find (case-insensitive substring)"),
+                "region": REGION,
+                "min_score": _n("Minimum OCR confidence 0-1", default=0.4),
+                "all_matches": _b("Return all matches instead of best one"),
+            },
+            ["query"],
+        ),
+        fn=ocr.find_on_screen,
+    ),
+    "screen_diff": ToolSpec(
+        name="screen_diff",
+        description=(
+            "Compare two screenshots and return the changed-pixel ratio and "
+            "bounding box. With no paths, diffs the last two screenshots."
+        ),
+        parameters=_obj(
+            {
+                "path_a": _s("First screenshot path"),
+                "path_b": _s("Second screenshot path"),
+                "threshold": _i("Per-channel diff threshold 0-255", default=24),
+                "save_diff": _s("Optional path to save a diff PNG"),
+            }
+        ),
+        fn=diff.screen_diff,
     ),
     # ---- mouse ----
     "mouse_position": ToolSpec(
@@ -189,6 +237,18 @@ TOOLS: dict[str, ToolSpec] = {
         parameters=_obj({"keys": {"type": "array", "items": {"type": "string"}, "description": "Keys in order, e.g. [\"ctrl\", \"shift\", \"s\"]"}}, ["keys"]),
         fn=keyboard.hotkey,
     ),
+    "focus_step": ToolSpec(
+        name="focus_step",
+        description="Move focus between UI controls with Tab (next) or Shift+Tab (prev).",
+        parameters=_obj(
+            {
+                "direction": _s("next | prev", default="next"),
+                "count": _i("Number of Tab presses", default=1),
+                "interval": _n("Seconds between presses", default=0.15),
+            }
+        ),
+        fn=keyboard.focus_step,
+    ),
     # ---- windows ----
     "list_windows": ToolSpec(
         name="list_windows",
@@ -282,6 +342,72 @@ TOOLS: dict[str, ToolSpec] = {
         parameters=_obj({"text": _s("Text to copy")}, ["text"]),
         fn=clipboard.clipboard_set,
     ),
+    "paste_text": ToolSpec(
+        name="paste_text",
+        description=(
+            "Insert arbitrary Unicode text (accents, emoji, CJK) via "
+            "clipboard + Ctrl+V. Use when type_text can't produce the chars."
+        ),
+        parameters=_obj(
+            {
+                "text": _s("Text to paste"),
+                "restore_clipboard": _b("Restore previous clipboard afterwards"),
+            },
+            ["text"],
+        ),
+        fn=clipboard.paste_text,
+    ),
+    "wait_for": ToolSpec(
+        name="wait_for",
+        description=(
+            "Block until a UI condition is met: window title appears/disappears, "
+            "text visible on screen (OCR), or file exists. ALL given conditions "
+            "must hold. Returns met=true/false on timeout."
+        ),
+        parameters=_obj(
+            {
+                "window": _s("Wait until a window title contains this"),
+                "window_absent": _s("Wait until no window title contains this"),
+                "text": _s("Wait until this text is visible on screen (OCR)"),
+                "file_exists": _s("Wait until this path exists"),
+                "timeout": _n("Max seconds to wait", default=30.0),
+                "interval": _n("Poll interval seconds (min 0.5)", default=1.0),
+            }
+        ),
+        fn=waitfor.wait_for,
+    ),
+    "control_status": ToolSpec(
+        name="control_status",
+        description="Report whether Handson currently has control of the desktop (overlay state, current action).",
+        parameters=_obj({}),
+        fn=system.control_status,
+    ),
+    "run_batch": ToolSpec(
+        name="run_batch",
+        description=(
+            "Run a list of tool calls sequentially in one request. Each entry: "
+            "{\"tool\": name, \"arguments\": {...}}. Max 50 calls. Errors are "
+            "collected per call, execution continues."
+        ),
+        parameters=_obj(
+            {
+                "calls": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "arguments": {"type": "object"},
+                        },
+                        "required": ["tool"],
+                    },
+                    "description": "Ordered tool calls",
+                }
+            },
+            ["calls"],
+        ),
+        fn=lambda calls: _run_batch(calls),
+    ),
     "system_info": ToolSpec(
         name="system_info",
         description="OS, Python, screen and cursor info.",
@@ -304,13 +430,45 @@ def get_tool(name: str) -> ToolSpec:
         raise ValueError(f"Unknown tool '{name}'. Available: {', '.join(sorted(TOOLS))}")
 
 
+def _run_batch(calls: list) -> dict:
+    results = []
+    errors = 0
+    for i, call in enumerate((calls or [])[:50]):
+        t = call.get("tool") if isinstance(call, dict) else None
+        a = call.get("arguments") if isinstance(call, dict) else None
+        try:
+            r = call_tool(str(t), a if isinstance(a, dict) else {})
+            results.append({"i": i, "tool": t, "ok": True, "result": r})
+        except Exception as exc:
+            errors += 1
+            results.append({"i": i, "tool": t, "ok": False, "error": str(exc)})
+    return {"count": len(results), "errors": errors, "results": results}
+
+
 def call_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
-    """Validate and execute a tool. Returns the JSON-serializable result.
+    """Validate permissions, execute a tool and audit the call.
 
     Every call marks activity so the hexagon-border overlay knows the agent is
     in control; a heartbeat keeps it alive during long-running calls.
     """
     spec = get_tool(name)
+    arguments = dict(arguments or {})
+
+    config.check_tool_permission(name)
+
+    if config.needs_confirmation(name, arguments):
+        config.audit_log(name, arguments, None, "confirmation_required", 0.0)
+        return {
+            "error": "confirmation_required",
+            "tool": name,
+            "message": (
+                "This action is considered dangerous. Re-run the same call "
+                "with \"confirm\": true in the arguments to proceed."
+            ),
+        }
+    arguments.pop("confirm", None)
+
+    state.write_status(name)
     state.touch_activity()
 
     stop = threading.Event()
@@ -321,9 +479,19 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
 
     t = threading.Thread(target=beat, daemon=True)
     t.start()
+    started = time.monotonic()
     try:
-        return spec.call(arguments)
+        result = spec.call(arguments)
+    except Exception as exc:
+        config.audit_log(name, arguments, None, str(exc), time.monotonic() - started)
+        raise
+    else:
+        config.audit_log(name, arguments, result, None, time.monotonic() - started)
+        if name == "screenshot" and isinstance(result, dict) and result.get("path"):
+            state.record_screenshot(result["path"])
+        return result
     finally:
         stop.set()
         t.join(timeout=1)
         state.touch_activity()
+        state.clear_status()
