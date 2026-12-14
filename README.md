@@ -40,17 +40,17 @@ everywhere.
 
 ## Control indicator
 
-Whenever an agent is driving the machine through Handson, a translucent
-green honeycomb fades in along the edges of the screen and fades back out
-a couple of seconds after the last action. The hexagons are slightly
-rotated, partially clipped by the screen edges as if they continued
-off-screen, alternate between filled and outline-only, and a wave of
-illumination travels around the border — the same shimmer used by
-ChatGPT/Gemini loading indicators. A second indicator orbits at
-bottom-center: a glowing arc with a fading trail doing continuous laps,
-partially clipped by the bottom screen edge. Both are always-on-top,
-click-through and never steal focus. The overlay also shows the current
-action (`handson: <tool>`) and plays a soft chime when taking control.
+Whenever an agent is driving the machine through Handson, a **fluid blue
+blob** glides around the screen edges — an oval that wobbles like
+liquid water, emits a soft glow, and travels the perimeter like a wave.
+It fades in while calls are fresh and fades out a couple of seconds
+after the last action. The overlay is always-on-top, click-through,
+never steals focus, shows the current action (`handson: <tool>`) and
+plays a soft chime when taking control.
+
+Two older indicators are kept in the code but hidden by default —
+re-enable with `HANDSON_HEXAGONS=1` (green honeycomb border with an
+illumination wave) or `HANDSON_ORBIT=1` (orbiting arc at bottom-center).
 
 The overlay runs as a detached background process (`handson overlay`) that is
 auto-started by `handson call`, `handson serve` and `handson http`. Disable it
@@ -263,8 +263,9 @@ Environment variables:
 |---|---|---|
 | `HANDSON_SHOTS_DIR` | `%TEMP%\handson\shots` | Where `screenshot` saves PNGs |
 | `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay/audit state files |
-| `HANDSON_OVERLAY` | on | Set to `0` to disable the hexagon border |
-| `HANDSON_ORBIT` | on | Set to `0` to disable the orbiting arc indicator |
+| `HANDSON_OVERLAY` | on | Set to `0` to disable all indicators |
+| `HANDSON_HEXAGONS` | off | Set to `1` for the green honeycomb border |
+| `HANDSON_ORBIT` | off | Set to `1` for the orbiting arc indicator |
 | `HANDSON_HTTP_TOKEN` | — | Bearer token required by the HTTP API |
 
 Config file `~/.handson/config.json` (all keys optional):

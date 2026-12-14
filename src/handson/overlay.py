@@ -24,7 +24,7 @@ import tkinter as tk
 
 from handson import state
 
-MAX_ALPHA = 0.36       # low opacity, like a subtle agent indicator
+MAX_ALPHA = 0.5        # low opacity, like a subtle agent indicator
 SHIMMER = 0.08         # gentle alpha oscillation while active
 FADE_SPEED = 2.0       # alpha units per second
 ACTIVE_SECONDS = state.ACTIVE_SECONDS
@@ -54,6 +54,15 @@ ORBIT_LIFT = 14.0      # how far above the bottom edge the orbit center sits
 ORBIT_SPEED = 75.0     # degrees per second
 ORBIT_ARC = 58.0       # head arc length in degrees
 ORBIT_TRAIL_N = 4      # fading trail segments behind the head
+
+# fluid blob indicator (the default visual)
+BLOB_MARGIN = 58.0     # distance of the blob path from screen edges
+BLOB_RADIUS = 62.0     # base blob radius in px
+BLOB_SPEED = 620.0     # px/s along the perimeter (~one lap per 9 s)
+BLOB_POINTS = 80       # polygon resolution
+_BLOB_GLOW = "#1c4f9e"
+_BLOB_MID = "#2f6fd0"
+_BLOB_CORE = "#a8d4ff"
 
 
 def _virtual_screen() -> tuple[int, int, int, int]:
@@ -117,17 +126,28 @@ class HexOverlay:
         self._was_active = False
         self._status_text = ""
 
-        # hexes: list of dicts sorted by arc position for wave lookup
+        # hexagon honeycomb — kept in code, hidden by default
+        # (HANDSON_HEXAGONS=1 to re-enable)
         self._hexes: list[dict] = []
         self._lit: set[int] = set()
-        self._build_hexes()
+        if os.environ.get("HANDSON_HEXAGONS", "0") == "1":
+            self._build_hexes()
+            self._ss = [e["s"] for e in self._hexes]
+        else:
+            self._ss = []
 
-        # orbiting arc indicator at bottom-center (single side)
+        # orbiting arc — kept in code, hidden by default
+        # (HANDSON_ORBIT=1 to re-enable)
         self._orbit_angle = 0.0
         self._orbit_items: list[int] = []
-        self._orbit_on = os.environ.get("HANDSON_ORBIT", "1") != "0"
+        self._orbit_on = os.environ.get("HANDSON_ORBIT", "0") == "1"
         if self._orbit_on:
             self._build_orbit()
+
+        # fluid blue blob — the default indicator
+        self._blob_s = 0.0
+        self._blob_t = 0.0
+        self._build_blob()
 
         # status label near the bottom edge, above the hexagon band
         self._status_item = self.canvas.create_text(
@@ -224,6 +244,59 @@ class HexOverlay:
             self._orbit_head, start=head % 360, extent=ORBIT_ARC
         )
 
+    # ---- fluid blob ----
+
+    def _perimeter_point(self, s: float) -> tuple[float, float]:
+        """Point at distance s along the inset perimeter path, clockwise
+        from top-left (same ordering as _arc_pos)."""
+        w, h = self.w, self.h
+        m = BLOB_MARGIN
+        P = self.perimeter
+        s %= P
+        if s < w:
+            return m + s, m
+        s -= w
+        if s < h:
+            return w - m, m + s
+        s -= h
+        if s < w:
+            return w - m - s, h - m
+        s -= w
+        return m, h - m - s
+
+    def _blob_coords(self, cx: float, cy: float, radius: float,
+                     phase: float) -> list[float]:
+        """Deformed ellipse: radial modulation with traveling sine waves
+        makes the shape wobble like liquid water."""
+        pts: list[float] = []
+        for k in range(BLOB_POINTS):
+            th = 2 * math.pi * k / BLOB_POINTS
+            wob = (
+                0.17 * math.sin(3 * th + phase * 1.9)
+                + 0.11 * math.sin(5 * th - phase * 2.6)
+                + 0.07 * math.sin(8 * th + phase * 3.4)
+            )
+            r = radius * (1 + wob)
+            pts.extend((cx + r * math.cos(th), cy + r * 0.8 * math.sin(th)))
+        return pts
+
+    def _build_blob(self) -> None:
+        c = self.canvas
+        # glow -> mid -> core, so the bright core sits on top
+        self._blob_glow = c.create_polygon(0, 0, 0, 0, fill=_BLOB_GLOW, outline="")
+        self._blob_mid = c.create_polygon(0, 0, 0, 0, fill=_BLOB_MID, outline="")
+        self._blob_core = c.create_polygon(0, 0, 0, 0, fill=_BLOB_CORE, outline="")
+
+    def _update_blob(self, dt: float) -> None:
+        self._blob_s += BLOB_SPEED * dt
+        self._blob_t += dt
+        cx, cy = self._perimeter_point(self._blob_s)
+        phase = self._blob_t
+        c = self.canvas
+        c.coords(self._blob_glow, *self._blob_coords(cx, cy, BLOB_RADIUS * 1.55, phase))
+        c.coords(self._blob_mid, *self._blob_coords(cx, cy, BLOB_RADIUS * 1.18, phase * 1.3 + 1.1))
+        c.coords(self._blob_core, *self._blob_coords(cx, cy, BLOB_RADIUS * 0.82, phase * 0.8 + 2.2))
+
     def _wave_lit_ids(self) -> set[int]:
         """Item ids inside the illumination window around the wave head."""
         head = self._wave_t % self.perimeter
@@ -294,8 +367,10 @@ class HexOverlay:
             self._wave_t += WAVE_SPEED * dt
             shimmer = 1.0 + SHIMMER * math.sin((now - self._t0) * 2.4)
             self.root.attributes("-alpha", self.fade * MAX_ALPHA * shimmer)
-            self._apply_wave(self._wave_lit_ids())
+            if self._hexes:
+                self._apply_wave(self._wave_lit_ids())
             self._update_orbit(dt)
+            self._update_blob(dt)
 
         self.root.after(TICK_MS, self._tick)
 
