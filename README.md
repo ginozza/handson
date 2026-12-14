@@ -46,8 +46,11 @@ a couple of seconds after the last action. The hexagons are slightly
 rotated, partially clipped by the screen edges as if they continued
 off-screen, alternate between filled and outline-only, and a wave of
 illumination travels around the border — the same shimmer used by
-ChatGPT/Gemini loading indicators. It is always-on-top, click-through and
-never steals focus.
+ChatGPT/Gemini loading indicators. A second indicator orbits at
+bottom-center: a glowing arc with a fading trail doing continuous laps,
+partially clipped by the bottom screen edge. Both are always-on-top,
+click-through and never steal focus. The overlay also shows the current
+action (`handson: <tool>`) and plays a soft chime when taking control.
 
 The overlay runs as a detached background process (`handson overlay`) that is
 auto-started by `handson call`, `handson serve` and `handson http`. Disable it
@@ -261,6 +264,7 @@ Environment variables:
 | `HANDSON_SHOTS_DIR` | `%TEMP%\handson\shots` | Where `screenshot` saves PNGs |
 | `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay/audit state files |
 | `HANDSON_OVERLAY` | on | Set to `0` to disable the hexagon border |
+| `HANDSON_ORBIT` | on | Set to `0` to disable the orbiting arc indicator |
 | `HANDSON_HTTP_TOKEN` | — | Bearer token required by the HTTP API |
 
 Config file `~/.handson/config.json` (all keys optional):

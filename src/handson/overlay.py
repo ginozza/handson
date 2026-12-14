@@ -16,6 +16,7 @@ from __future__ import annotations
 import bisect
 import ctypes
 import math
+import os
 import sys
 import threading
 import time
@@ -43,7 +44,16 @@ _FILL_DIM = "#1a8a4d"
 _FILL_LIT = "#c9ffe0"
 _LINE_DIM = "#1a8a4d"
 _LINE_LIT = "#a4ffc9"
+_ORBIT_Ring = "#0f3d24"
+_ORBIT_HEAD = "#eafff3"
+_ORBIT_TRAIL = ["#8fffc0", "#54d68f", "#2fae68", "#1a8a4d"]
 _BG = "#ff00ff"  # color-keyed transparent
+
+ORBIT_RADIUS = 82.0    # orbit circle radius in px
+ORBIT_LIFT = 14.0      # how far above the bottom edge the orbit center sits
+ORBIT_SPEED = 75.0     # degrees per second
+ORBIT_ARC = 58.0       # head arc length in degrees
+ORBIT_TRAIL_N = 4      # fading trail segments behind the head
 
 
 def _virtual_screen() -> tuple[int, int, int, int]:
@@ -112,6 +122,13 @@ class HexOverlay:
         self._lit: set[int] = set()
         self._build_hexes()
 
+        # orbiting arc indicator at bottom-center (single side)
+        self._orbit_angle = 0.0
+        self._orbit_items: list[int] = []
+        self._orbit_on = os.environ.get("HANDSON_ORBIT", "1") != "0"
+        if self._orbit_on:
+            self._build_orbit()
+
         # status label near the bottom edge, above the hexagon band
         self._status_item = self.canvas.create_text(
             self.w // 2, self.h - 46,
@@ -158,6 +175,54 @@ class HexOverlay:
 
         self._hexes.sort(key=lambda e: e["s"])
         self._ss = [e["s"] for e in self._hexes]
+
+    def _build_orbit(self) -> None:
+        """Circular orbit indicator centered at bottom-center of the screen.
+
+        A faint full ring plus a bright head arc with a fading trail —
+        like a comet doing laps while Handson is in control.
+        """
+        w, h = self.w, self.h
+        cx, cy = w / 2, h - ORBIT_LIFT
+        r = ORBIT_RADIUS
+        x0, y0, x1, y1 = cx - r, cy - r, cx + r, cy + r
+        c = self.canvas
+
+        self._orbit_ring = c.create_oval(
+            x0, y0, x1, y1, outline=_ORBIT_Ring, width=2
+        )
+        # head + trail segments, drawn back-to-front so the head is on top
+        self._orbit_trail = [
+            c.create_arc(
+                x0, y0, x1, y1,
+                start=0, extent=0,
+                style="arc", outline=color, width=width,
+            )
+            for color, width in zip(
+                _ORBIT_TRAIL, [3, 2, 2, 1]
+            )
+        ]
+        self._orbit_head = c.create_arc(
+            x0, y0, x1, y1, start=0, extent=0,
+            style="arc", outline=_ORBIT_HEAD, width=4,
+        )
+
+    def _update_orbit(self, dt: float) -> None:
+        if not self._orbit_on:
+            return
+        self._orbit_angle = (self._orbit_angle + ORBIT_SPEED * dt) % 360.0
+        head = self._orbit_angle
+        # Tk angles grow clockwise on screen (y-down); trail sits behind head
+        for i, item in enumerate(self._orbit_trail):
+            lag = (i + 1) * (ORBIT_ARC * 0.55)
+            self.canvas.itemconfig(
+                item,
+                start=(head - lag - ORBIT_ARC * 0.5) % 360,
+                extent=ORBIT_ARC * 0.5,
+            )
+        self.canvas.itemconfig(
+            self._orbit_head, start=head % 360, extent=ORBIT_ARC
+        )
 
     def _wave_lit_ids(self) -> set[int]:
         """Item ids inside the illumination window around the wave head."""
@@ -230,6 +295,7 @@ class HexOverlay:
             shimmer = 1.0 + SHIMMER * math.sin((now - self._t0) * 2.4)
             self.root.attributes("-alpha", self.fade * MAX_ALPHA * shimmer)
             self._apply_wave(self._wave_lit_ids())
+            self._update_orbit(dt)
 
         self.root.after(TICK_MS, self._tick)
 
