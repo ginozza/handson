@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from handson import config, state
-from handson.actions import clipboard, diff, keyboard, mouse, ocr, screen, shell, system, waitfor, windows
+from handson.actions import clipboard, diff, keyboard, mouse, ocr, screen, shell, system, uia, waitfor, windows
 
 
 @dataclass
@@ -147,7 +147,7 @@ TOOLS: dict[str, ToolSpec] = {
     ),
     "mouse_click": ToolSpec(
         name="mouse_click",
-        description="Click at the current position or at (x, y).",
+        description="Click at the current position or at (x, y), optionally holding modifier keys (e.g. ['ctrl'] or ['shift']).",
         parameters=_obj(
             {
                 "button": _s("left | right | middle", default="left"),
@@ -155,6 +155,7 @@ TOOLS: dict[str, ToolSpec] = {
                 "x": _i("Optional X coordinate to click at"),
                 "y": _i("Optional Y coordinate to click at"),
                 "interval": _n("Seconds between clicks", default=0.1),
+                "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional modifier keys to hold, e.g. ['ctrl'], ['shift'], ['alt']"},
             }
         ),
         fn=mouse.mouse_click,
@@ -167,9 +168,22 @@ TOOLS: dict[str, ToolSpec] = {
                 "x": _i("Optional X coordinate"),
                 "y": _i("Optional Y coordinate"),
                 "button": _s("left | right | middle", default="left"),
+                "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional modifier keys to hold"},
             }
         ),
         fn=mouse.mouse_double_click,
+    ),
+    "mouse_triple_click": ToolSpec(
+        name="mouse_triple_click",
+        description="Triple-click at the current position or at (x, y) to select a full line or paragraph.",
+        parameters=_obj(
+            {
+                "x": _i("Optional X coordinate"),
+                "y": _i("Optional Y coordinate"),
+                "button": _s("left | right | middle", default="left"),
+            }
+        ),
+        fn=mouse.mouse_triple_click,
     ),
     "mouse_right_click": ToolSpec(
         name="mouse_right_click",
@@ -177,9 +191,33 @@ TOOLS: dict[str, ToolSpec] = {
         parameters=_obj({"x": _i("Optional X coordinate"), "y": _i("Optional Y coordinate")}),
         fn=mouse.mouse_right_click,
     ),
+    "mouse_down": ToolSpec(
+        name="mouse_down",
+        description="Press and hold a mouse button at the current position or at (x, y).",
+        parameters=_obj(
+            {
+                "button": _s("left | right | middle", default="left"),
+                "x": _i("Optional X coordinate"),
+                "y": _i("Optional Y coordinate"),
+            }
+        ),
+        fn=mouse.mouse_down,
+    ),
+    "mouse_up": ToolSpec(
+        name="mouse_up",
+        description="Release a held mouse button at the current position or at (x, y).",
+        parameters=_obj(
+            {
+                "button": _s("left | right | middle", default="left"),
+                "x": _i("Optional X coordinate"),
+                "y": _i("Optional Y coordinate"),
+            }
+        ),
+        fn=mouse.mouse_up,
+    ),
     "mouse_drag": ToolSpec(
         name="mouse_drag",
-        description="Press-drag-release from (start_x, start_y) to (end_x, end_y).",
+        description="Press-drag-release from (start_x, start_y) to (end_x, end_y), with optional modifier keys.",
         parameters=_obj(
             {
                 "start_x": _i("Start X"),
@@ -188,19 +226,42 @@ TOOLS: dict[str, ToolSpec] = {
                 "end_y": _i("End Y"),
                 "duration": _n("Drag duration in seconds", default=0.5),
                 "button": _s("left | right | middle", default="left"),
+                "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional modifier keys to hold during drag"},
             },
             ["start_x", "start_y", "end_x", "end_y"],
         ),
         fn=mouse.mouse_drag,
     ),
-    "scroll": ToolSpec(
-        name="scroll",
-        description="Scroll the wheel. Positive = up, negative = down.",
+    "select_box": ToolSpec(
+        name="select_box",
+        description=(
+            "Draw a marquee selection box from (start_x, start_y) to (end_x, end_y). "
+            "Works on the Windows desktop, File Explorer, spreadsheets, canvas/design apps, and browsers. "
+            "Pass modifiers=['ctrl'] or ['shift'] to add to or extend a selection."
+        ),
         parameters=_obj(
             {
-                "amount": _i("Scroll amount (positive up, negative down)", default=3),
+                "start_x": _i("Start corner X"),
+                "start_y": _i("Start corner Y"),
+                "end_x": _i("Opposite corner X"),
+                "end_y": _i("Opposite corner Y"),
+                "button": _s("left | right | middle", default="left"),
+                "duration": _n("Drag duration in seconds", default=0.35),
+                "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional modifier keys to hold, e.g. ['ctrl'] or ['shift']"},
+            },
+            ["start_x", "start_y", "end_x", "end_y"],
+        ),
+        fn=mouse.select_box,
+    ),
+    "scroll": ToolSpec(
+        name="scroll",
+        description="Scroll vertically (positive=up, negative=down) or horizontally (positive=right, negative=left).",
+        parameters=_obj(
+            {
+                "amount": _i("Scroll amount", default=3),
                 "x": _i("Optional X coordinate to scroll over"),
                 "y": _i("Optional Y coordinate to scroll over"),
+                "direction": _s("vertical | horizontal", default="vertical"),
             }
         ),
         fn=mouse.scroll,
@@ -230,6 +291,27 @@ TOOLS: dict[str, ToolSpec] = {
             ["key"],
         ),
         fn=keyboard.press_key,
+    ),
+    "key_down": ToolSpec(
+        name="key_down",
+        description="Press and hold a key until key_up is called (e.g. 'shift', 'ctrl', 'alt', 'space').",
+        parameters=_obj({"key": _s("Key name")}, ["key"]),
+        fn=keyboard.key_down,
+    ),
+    "key_up": ToolSpec(
+        name="key_up",
+        description="Release a key previously held with key_down.",
+        parameters=_obj({"key": _s("Key name")}, ["key"]),
+        fn=keyboard.key_up,
+    ),
+    "press_and_hold": ToolSpec(
+        name="press_and_hold",
+        description="Hold a key down for duration seconds (0.05-10.0), then release.",
+        parameters=_obj(
+            {"key": _s("Key name"), "duration": _n("Seconds to hold", default=0.5)},
+            ["key"],
+        ),
+        fn=keyboard.press_and_hold,
     ),
     "hotkey": ToolSpec(
         name="hotkey",
@@ -294,6 +376,108 @@ TOOLS: dict[str, ToolSpec] = {
         description="Close a window by (partial) title match.",
         parameters=_obj({"title": _s("Window title or substring")}, ["title"]),
         fn=windows.close_window,
+    ),
+    "minimize_window": ToolSpec(
+        name="minimize_window",
+        description="Minimize a window by (partial) title match.",
+        parameters=_obj({"title": _s("Window title or substring")}, ["title"]),
+        fn=windows.minimize_window,
+    ),
+    "maximize_window": ToolSpec(
+        name="maximize_window",
+        description="Maximize a window by (partial) title match.",
+        parameters=_obj({"title": _s("Window title or substring")}, ["title"]),
+        fn=windows.maximize_window,
+    ),
+    "restore_window": ToolSpec(
+        name="restore_window",
+        description="Restore a minimized or maximized window by (partial) title match.",
+        parameters=_obj({"title": _s("Window title or substring")}, ["title"]),
+        fn=windows.restore_window,
+    ),
+    "snap_window": ToolSpec(
+        name="snap_window",
+        description=(
+            "Snap a window to a work-area region: left, right, top, bottom, "
+            "top-left, top-right, bottom-left, bottom-right, or full."
+        ),
+        parameters=_obj(
+            {
+                "title": _s("Window title or substring"),
+                "position": _s("left | right | top | bottom | top-left | top-right | bottom-left | bottom-right | full"),
+            },
+            ["title", "position"],
+        ),
+        fn=windows.snap_window,
+    ),
+    # ---- in-app UI Automation ----
+    "ui_tree": ToolSpec(
+        name="ui_tree",
+        description=(
+            "Inspect visible UI controls (buttons, inputs, checkboxes, tabs, menus, list items) "
+            "inside the active or named application window via Windows UI Automation."
+        ),
+        parameters=_obj(
+            {
+                "window_title": _s("Optional window title substring (defaults to active foreground window)"),
+                "max_depth": _i("Tree depth to traverse (1-12)", default=4),
+                "control_type": _s("Optional filter e.g. Button, Edit, CheckBox, TabItem, MenuItem, ListItem"),
+                "limit": _i("Max elements to return (1-300)", default=80),
+            }
+        ),
+        fn=uia.ui_tree,
+    ),
+    "ui_find": ToolSpec(
+        name="ui_find",
+        description=(
+            "Find UI controls inside an application by name or automation_id. "
+            "Returns matching elements with center (x, y) coordinates and state."
+        ),
+        parameters=_obj(
+            {
+                "query": _s("Substring to match against control name or automation_id"),
+                "window_title": _s("Optional window title substring (defaults to active window)"),
+                "control_type": _s("Optional ControlType filter (e.g. Button, Edit, MenuItem)"),
+                "max_depth": _i("Tree depth to search (1-12)", default=6),
+                "limit": _i("Max matches to return", default=20),
+            },
+            ["query"],
+        ),
+        fn=uia.ui_find,
+    ),
+    "ui_click": ToolSpec(
+        name="ui_click",
+        description="Find a UI control inside an application by name/automation_id and click its center.",
+        parameters=_obj(
+            {
+                "query": _s("Control name or automation_id substring"),
+                "window_title": _s("Optional window title substring (defaults to active window)"),
+                "control_type": _s("Optional ControlType filter"),
+                "button": _s("left | right | middle", default="left"),
+                "clicks": _i("Number of clicks", default=1),
+                "index": _i("Match index if multiple controls match (0-based)", default=0),
+                "max_depth": _i("Tree depth to search (1-12)", default=6),
+            },
+            ["query"],
+        ),
+        fn=uia.ui_click,
+    ),
+    "ui_set_value": ToolSpec(
+        name="ui_set_value",
+        description="Focus a UI input field inside an application by name/automation_id and enter text.",
+        parameters=_obj(
+            {
+                "query": _s("Input field name or automation_id substring"),
+                "text": _s("Text to enter"),
+                "window_title": _s("Optional window title substring (defaults to active window)"),
+                "control_type": _s("Optional ControlType filter (e.g. Edit)"),
+                "clear_first": _b("Select all and clear existing text before typing (default true)"),
+                "index": _i("Match index if multiple controls match (0-based)", default=0),
+                "max_depth": _i("Tree depth to search (1-12)", default=6),
+            },
+            ["query", "text"],
+        ),
+        fn=uia.ui_set_value,
     ),
     # ---- shell / apps / clipboard / system ----
     "run_command": ToolSpec(

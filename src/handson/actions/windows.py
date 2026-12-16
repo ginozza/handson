@@ -99,3 +99,67 @@ def set_window_bounds(title: str, left: int, top: int, width: int, height: int) 
     w.moveTo(left, top)
     w.resizeTo(width, height)
     return _win_dict(w)
+
+
+def minimize_window(title: str) -> dict:
+    _require_windows()
+    w = _find_window(title)
+    w.minimize()
+    return {"minimized": w.title}
+
+
+def maximize_window(title: str) -> dict:
+    _require_windows()
+    w = _find_window(title)
+    w.maximize()
+    return _win_dict(w)
+
+
+def restore_window(title: str) -> dict:
+    _require_windows()
+    w = _find_window(title)
+    w.restore()
+    return _win_dict(w)
+
+
+def _work_area() -> tuple[int, int, int, int]:
+    """Return primary monitor work area (left, top, right, bottom), excluding taskbar."""
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def snap_window(title: str, position: str) -> dict:
+    """Snap a window to a screen region: left, right, top, bottom,
+    top-left, top-right, bottom-left, bottom-right, or full."""
+    _require_windows()
+    l, t, r, b = _work_area()
+    w = r - l
+    h = b - t
+    hw, hh = w // 2, h // 2
+    regions = {
+        "left": (l, t, hw, h),
+        "right": (l + hw, t, w - hw, h),
+        "top": (l, t, w, hh),
+        "bottom": (l, t + hh, w, h - hh),
+        "top-left": (l, t, hw, hh),
+        "top-right": (l + hw, t, w - hw, hh),
+        "bottom-left": (l, t + hh, hw, h - hh),
+        "bottom-right": (l + hw, t + hh, w - hw, h - hh),
+        "full": (l, t, w, h),
+    }
+    pos = position.strip().lower()
+    if pos not in regions:
+        raise ValueError(f"Unknown snap position '{position}'. Valid: {', '.join(regions)}")
+    win = _find_window(title)
+    try:
+        win.restore()
+    except Exception:
+        pass
+    x, y, ww, wh = regions[pos]
+    win.moveTo(x, y)
+    win.resizeTo(ww, wh)
+    return {**_win_dict(win), "snapped": pos}

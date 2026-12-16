@@ -1,68 +1,49 @@
-"""Hexagon-border overlay — a translucent green honeycomb frame shown around
-the screen edges while Handson is in control.
+"""Draggable cloud icon overlay for Handson.
 
-Hexagons are slightly rotated, partially clipped by the screen edges (as if
-they continue off-screen), alternate between filled and outline-only, and a
-wave of illumination travels around the border — the same shimmer effect
-used by ChatGPT/Gemini loading indicators.
+Displays the Handson cloud GIF (blue cloud with white border and hand) on the
+middle-right edge of the screen, touching the border. No full-screen filters
+or extra shapes are drawn — only the transparent-background cloud icon itself,
+which the user can drag anywhere on screen.
 
 Runs as a detached daemon (`handson overlay`), spawned automatically by the
 CLI / MCP / HTTP entry points. It watches the activity file touched by
-tools.call_tool and fades the border in while calls are fresh.
+tools.call_tool and animates at full opacity while Handson is active.
 """
 
 from __future__ import annotations
 
-import bisect
 import ctypes
 import math
-import os
 import sys
 import threading
 import time
 import tkinter as tk
+from collections import deque
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageTk
 
 from handson import state
 
-MAX_ALPHA = 0.5        # low opacity, like a subtle agent indicator
-SHIMMER = 0.08         # gentle alpha oscillation while active
-FADE_SPEED = 2.0       # alpha units per second
+CLOUD_SIZE = 76           # rendered cloud window size (px)
+ACTIVE_ALPHA = 1.0        # opacity while Handson is actively executing tools
+IDLE_ALPHA = 0.72         # subtle opacity when idle so it remains visible & draggable
+FADE_SPEED = 3.0          # alpha units per second
 ACTIVE_SECONDS = state.ACTIVE_SECONDS
+DEFAULT_FRAME_MS = 70
 
-HEX_R = 9.0            # hexagon circumradius in px
-ROT_BASE = 18.0        # base rotation in degrees
-DX = math.sqrt(3) * HEX_R      # horizontal grid spacing
-DY = 1.5 * HEX_R               # vertical grid spacing
-ROW_OFFSET = DX / 2
+TRASH_SIZE = 68           # trash drop-zone window size (px)
+TRASH_BOTTOM_MARGIN = 54  # distance above bottom edge of primary screen
+MAGNET_RADIUS = 115.0     # distance (px) where magnetic pull + highlight activate
+SNAP_RADIUS = 62.0        # distance (px) where cloud snaps directly onto trash center
 
-BAND_OUT = 30.0        # hexagons kept while their center is this close to an edge
-WAVE_SPEED = 1400.0    # px/s — illumination wave speed along the perimeter
-WAVE_WINDOW = 130.0    # half-width of the lit zone
-TICK_MS = 66
+_TRANSPARENT_RGB = (1, 2, 3)
+_TRANSPARENT_HEX = "#010203"
 
-_FILL_DIM = "#1a8a4d"
-_FILL_LIT = "#c9ffe0"
-_LINE_DIM = "#1a8a4d"
-_LINE_LIT = "#a4ffc9"
-_ORBIT_Ring = "#0f3d24"
-_ORBIT_HEAD = "#eafff3"
-_ORBIT_TRAIL = ["#8fffc0", "#54d68f", "#2fae68", "#1a8a4d"]
-_BG = "#ff00ff"  # color-keyed transparent
 
-ORBIT_RADIUS = 82.0    # orbit circle radius in px
-ORBIT_LIFT = 14.0      # how far above the bottom edge the orbit center sits
-ORBIT_SPEED = 75.0     # degrees per second
-ORBIT_ARC = 58.0       # head arc length in degrees
-ORBIT_TRAIL_N = 4      # fading trail segments behind the head
-
-# fluid blob indicator (the default visual)
-BLOB_MARGIN = 58.0     # distance of the blob path from screen edges
-BLOB_RADIUS = 62.0     # base blob radius in px
-BLOB_SPEED = 620.0     # px/s along the perimeter (~one lap per 9 s)
-BLOB_POINTS = 80       # polygon resolution
-_BLOB_GLOW = "#1c4f9e"
-_BLOB_MID = "#2f6fd0"
-_BLOB_CORE = "#a8d4ff"
+def _primary_screen() -> tuple[int, int]:
+    u = ctypes.windll.user32
+    return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 
 
 def _virtual_screen() -> tuple[int, int, int, int]:
@@ -75,268 +56,346 @@ def _virtual_screen() -> tuple[int, int, int, int]:
     )
 
 
-def _clamp(v: float, lo: float, hi: float) -> float:
+def _render_trash_icon(size: int, active: bool) -> ImageTk.PhotoImage:
+    """Render a crisp, 4x-supersampled trash-can badge for the drop zone."""
+    ss = 4
+    S = size * ss
+    fill_bg = (217, 48, 37, 255) if active else (24, 26, 36, 255)
+    ring_col = (255, 255, 255, 255) if active else (220, 224, 235, 255)
+    icon_col = (255, 255, 255, 255)
+
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    pad = (3 if active else 6) * ss
+    ring_w = (3 if active else 2) * ss
+    d.ellipse([pad, pad, S - pad, S - pad], fill=fill_bg, outline=ring_col, width=ring_w)
+
+    # Crisp vector trash-can geometry inside the badge
+    cx = cy = S // 2
+    lw = int(2.2 * ss)
+
+    # Lid handle
+    d.rounded_rectangle(
+        [cx - 4 * ss, cy - 13 * ss, cx + 4 * ss, cy - 9 * ss],
+        radius=2 * ss,
+        outline=icon_col,
+        width=lw,
+    )
+    # Lid bar
+    d.line([cx - 11 * ss, cy - 9 * ss, cx + 11 * ss, cy - 9 * ss], fill=icon_col, width=lw)
+    # Bin body (rounded trapezoid)
+    d.polygon(
+        [
+            (cx - 9 * ss, cy - 6 * ss),
+            (cx + 9 * ss, cy - 6 * ss),
+            (cx + 7 * ss, cy + 12 * ss),
+            (cx - 7 * ss, cy + 12 * ss),
+        ],
+        outline=icon_col,
+        width=lw,
+    )
+    # Inner ribs
+    d.line([cx - 3 * ss, cy - 2 * ss, cx - 2 * ss, cy + 8 * ss], fill=icon_col, width=int(1.8 * ss))
+    d.line([cx + 3 * ss, cy - 2 * ss, cx + 2 * ss, cy + 8 * ss], fill=icon_col, width=int(1.8 * ss))
+
+    down = img.resize((size, size), Image.Resampling.LANCZOS)
+    # Composite onto transparent key for outer edge without dark fringe
+    out = Image.new("RGB", (size, size), _TRANSPARENT_RGB)
+    r, g, b, a = down.split()
+    mask = a.point(lambda v: 255 if v >= 128 else 0)
+    out.paste(Image.merge("RGB", (r, g, b)), (0, 0), mask)
+    return ImageTk.PhotoImage(out)
+
+
+def _clamp(v: int, lo: int, hi: int) -> int:
     return lo if v < lo else hi if v > hi else v
 
 
-def _arc_pos(x: float, y: float, w: float, h: float) -> float:
-    """Position along the perimeter, clockwise from top-left corner.
+def _magnet_position(
+    raw_cx: float,
+    raw_cy: float,
+    target_cx: float,
+    target_cy: float,
+    magnet_radius: float = MAGNET_RADIUS,
+    snap_radius: float = SNAP_RADIUS,
+) -> tuple[float, float, bool]:
+    """Apply magnetic pull toward (target_cx, target_cy) when close.
 
-    Order: top L->R, right T->B, bottom R->L, left B->T.
+    Returns (cx, cy, is_in_trash).
     """
-    dl, dt, dr, db = x, y, w - x, h - y
-    m = min(dl, dt, dr, db)
-    if m == dt:
-        return _clamp(x, 0, w)
-    if m == dr:
-        return w + _clamp(y, 0, h)
-    if m == db:
-        return w + h + (w - _clamp(x, 0, w))
-    return 2 * w + h + (h - _clamp(y, 0, h))
+    dx = target_cx - raw_cx
+    dy = target_cy - raw_cy
+    dist = math.hypot(dx, dy)
+    if dist <= snap_radius:
+        return target_cx, target_cy, True
+    if dist < magnet_radius:
+        # Smooth ease-in pull as cursor gets closer
+        t = (magnet_radius - dist) / (magnet_radius - snap_radius)
+        pull = t * t * 0.75
+        return raw_cx + dx * pull, raw_cy + dy * pull, True
+    return raw_cx, raw_cy, False
 
 
-def _hex_points(cx: float, cy: float, r: float, angle_deg: float) -> list[float]:
-    pts: list[float] = []
-    for k in range(6):
-        a = math.radians(angle_deg + 60 * k)
-        pts.extend((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return pts
+def _find_gif_path() -> Path | None:
+    candidates = [
+        Path(__file__).resolve().parent / "assets" / "handson-halo.gif",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "handson" / "assets" / "handson-halo.gif")
+    candidates.append(Path.home() / "Downloads" / "handson-halo.gif")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
 
 
-class HexOverlay:
+def _strip_outer_bg(img: Image.Image, tol: int = 95) -> Image.Image:
+    """Flood-fill dark background from the image edges and replace with _TRANSPARENT_RGB."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    bg = px[0, 0]
+
+    def _is_bg(c: tuple[int, int, int]) -> bool:
+        return (
+            abs(c[0] - bg[0]) <= tol
+            and abs(c[1] - bg[1]) <= tol
+            and abs(c[2] - bg[2]) <= tol
+        )
+
+    visited = bytearray(w * h)
+    q: deque[tuple[int, int]] = deque()
+
+    for x in range(w):
+        q.append((x, 0))
+        q.append((x, h - 1))
+    for y in range(1, h - 1):
+        q.append((0, y))
+        q.append((w - 1, y))
+
+    while q:
+        x, y = q.popleft()
+        idx = y * w + x
+        if visited[idx]:
+            continue
+        visited[idx] = 1
+        if not _is_bg(px[x, y]):
+            continue
+        px[x, y] = _TRANSPARENT_RGB
+        if x > 0:
+            q.append((x - 1, y))
+        if x + 1 < w:
+            q.append((x + 1, y))
+        if y > 0:
+            q.append((x, y - 1))
+        if y + 1 < h:
+            q.append((x, y + 1))
+
+    return rgb
+
+
+def _content_bbox(img: Image.Image, tol: int = 25) -> tuple[int, int, int, int]:
+    """Find bounding box of non-background pixels so the cloud touches the screen edge."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    bg = px[0, 0]
+    x0, y0, x1, y1 = w, h, 0, 0
+    for y in range(h):
+        for x in range(w):
+            c = px[x, y]
+            if (
+                abs(c[0] - bg[0]) > tol
+                or abs(c[1] - bg[1]) > tol
+                or abs(c[2] - bg[2]) > tol
+            ):
+                if x < x0:
+                    x0 = x
+                if y < y0:
+                    y0 = y
+                if x > x1:
+                    x1 = x
+                if y > y1:
+                    y1 = y
+    if x1 <= x0 or y1 <= y0:
+        return (0, 0, w, h)
+    pad = 2
+    return (max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + 1 + pad), min(h, y1 + 1 + pad))
+
+
+def _load_gif_frames(gif_path: Path, size: int) -> tuple[list[ImageTk.PhotoImage], int]:
+    im = Image.open(gif_path)
+    n_frames = getattr(im, "n_frames", 1)
+    duration = int(im.info.get("duration", DEFAULT_FRAME_MS) or DEFAULT_FRAME_MS)
+    duration = max(30, min(duration, 250))
+
+    im.seek(0)
+    bbox = _content_bbox(im)
+    crop_w = bbox[2] - bbox[0]
+    crop_h = bbox[3] - bbox[1]
+    scale = min(size / max(1, crop_w), size / max(1, crop_h))
+    target_w = max(1, int(round(crop_w * scale)))
+    target_h = max(1, int(round(crop_h * scale)))
+
+    frames: list[ImageTk.PhotoImage] = []
+    for i in range(n_frames):
+        im.seek(i)
+        cropped = im.convert("RGB").crop(bbox)
+        resized = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        cleaned = _strip_outer_bg(resized)
+        canvas_img = Image.new("RGB", (size, size), _TRANSPARENT_RGB)
+        ox = size - target_w  # align flush to the right edge
+        oy = (size - target_h) // 2
+        canvas_img.paste(cleaned, (ox, oy))
+        frames.append(ImageTk.PhotoImage(canvas_img))
+    return frames, duration
+
+
+class CloudOverlay:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-transparentcolor", _BG)
-        self.root.attributes("-alpha", 0.0)
+        self.root.attributes("-transparentcolor", _TRANSPARENT_HEX)
+        self.root.configure(bg=_TRANSPARENT_HEX)
+        self.root.attributes("-alpha", IDLE_ALPHA)
 
-        vx, vy, vw, vh = _virtual_screen()
-        self.root.geometry(f"{vw}x{vh}+{vx}+{vy}")
-        self.w, self.h = vw, vh
-        self.perimeter = 2 * (vw + vh)
+        sw, sh = _primary_screen()
+        self.win_size = CLOUD_SIZE
+        self._win_x = sw - self.win_size
+        self._win_y = (sh - self.win_size) // 2
+        self.root.geometry(f"{self.win_size}x{self.win_size}+{self._win_x}+{self._win_y}")
 
-        self.canvas = tk.Canvas(self.root, bg=_BG, highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
+        self.frames: list[ImageTk.PhotoImage] = []
+        self.frame_ms = DEFAULT_FRAME_MS
+        gif_path = _find_gif_path()
+        if gif_path is not None:
+            self.frames, self.frame_ms = _load_gif_frames(gif_path, self.win_size)
 
-        self.fade = 0.0
-        self._wave_t = 0.0
+        self.label = tk.Label(
+            self.root,
+            bg=_TRANSPARENT_HEX,
+            bd=0,
+            highlightthickness=0,
+            cursor="fleur",
+        )
+        self.label.pack(fill="both", expand=True)
+        if self.frames:
+            self.label.configure(image=self.frames[0])
+
+        # Draggable by the user
+        self._dragging = False
+        self._drag_offset = (0, 0)
+        self.label.bind("<ButtonPress-1>", self._on_press)
+        self.label.bind("<B1-Motion>", self._on_drag)
+        self.label.bind("<ButtonRelease-1>", self._on_release)
+
+        self._frame_idx = 0
+        self._alpha = IDLE_ALPHA
         self._last = time.monotonic()
-        self._t0 = self._last
         self._was_active = False
-        self._status_text = ""
 
-        # hexagon honeycomb — kept in code, hidden by default
-        # (HANDSON_HEXAGONS=1 to re-enable)
-        self._hexes: list[dict] = []
-        self._lit: set[int] = set()
-        if os.environ.get("HANDSON_HEXAGONS", "0") == "1":
-            self._build_hexes()
-            self._ss = [e["s"] for e in self._hexes]
-        else:
-            self._ss = []
+        # Trash drop-zone (shown only while dragging)
+        self._trash_win: tk.Toplevel | None = None
+        self._trash_label: tk.Label | None = None
+        self._trash_img_idle = _render_trash_icon(TRASH_SIZE, active=False)
+        self._trash_img_active = _render_trash_icon(TRASH_SIZE, active=True)
+        self._trash_center = (sw // 2, sh - TRASH_BOTTOM_MARGIN - TRASH_SIZE // 2)
+        self._in_trash = False
 
-        # orbiting arc — kept in code, hidden by default
-        # (HANDSON_ORBIT=1 to re-enable)
-        self._orbit_angle = 0.0
-        self._orbit_items: list[int] = []
-        self._orbit_on = os.environ.get("HANDSON_ORBIT", "0") == "1"
-        if self._orbit_on:
-            self._build_orbit()
+        self.root.after(self.frame_ms, self._tick)
 
-        # fluid blue blob — the default indicator
-        self._blob_s = 0.0
-        self._blob_t = 0.0
-        self._build_blob()
-
-        # status label near the bottom edge, above the hexagon band
-        self._status_item = self.canvas.create_text(
-            self.w // 2, self.h - 46,
-            text="", fill="#3dff8f", font=("Segoe UI", 10),
-        )
-        self.root.after(TICK_MS, self._tick)
-
-    def _build_hexes(self) -> None:
-        w, h = self.w, self.h
-        c = self.canvas
-        row = 0
-        y = -HEX_R
-        while y <= h + HEX_R:
-            offset = ROW_OFFSET if row % 2 else 0.0
-            x = -HEX_R + offset
-            col = 0
-            while x <= w + HEX_R:
-                d = min(x, y, w - x, h - y)
-                inside = -HEX_R - 2 <= x <= w + HEX_R + 2 and -HEX_R - 2 <= y <= h + HEX_R + 2
-                if inside and d < BAND_OUT:
-                    # deterministic small rotation jitter per cell
-                    jitter = ((col * 31 + row * 17) % 7 - 3) * 1.6
-                    angle = ROT_BASE + jitter
-                    filled = (col + row) % 2 == 0
-                    pts = _hex_points(x, y, HEX_R, angle)
-                    if filled:
-                        item = c.create_polygon(
-                            *pts, fill=_FILL_DIM, outline=""
-                        )
-                    else:
-                        item = c.create_polygon(
-                            *pts, fill=_BG, outline=_LINE_DIM, width=1
-                        )
-                    self._hexes.append({
-                        "item": item,
-                        "s": _arc_pos(_clamp(x, 0, w), _clamp(y, 0, h), w, h),
-                        "filled": filled,
-                        "lit": False,
-                    })
-                x += DX
-                col += 1
-            y += DY
-            row += 1
-
-        self._hexes.sort(key=lambda e: e["s"])
-        self._ss = [e["s"] for e in self._hexes]
-
-    def _build_orbit(self) -> None:
-        """Circular orbit indicator centered at bottom-center of the screen.
-
-        A faint full ring plus a bright head arc with a fading trail —
-        like a comet doing laps while Handson is in control.
-        """
-        w, h = self.w, self.h
-        cx, cy = w / 2, h - ORBIT_LIFT
-        r = ORBIT_RADIUS
-        x0, y0, x1, y1 = cx - r, cy - r, cx + r, cy + r
-        c = self.canvas
-
-        self._orbit_ring = c.create_oval(
-            x0, y0, x1, y1, outline=_ORBIT_Ring, width=2
-        )
-        # head + trail segments, drawn back-to-front so the head is on top
-        self._orbit_trail = [
-            c.create_arc(
-                x0, y0, x1, y1,
-                start=0, extent=0,
-                style="arc", outline=color, width=width,
-            )
-            for color, width in zip(
-                _ORBIT_TRAIL, [3, 2, 2, 1]
-            )
-        ]
-        self._orbit_head = c.create_arc(
-            x0, y0, x1, y1, start=0, extent=0,
-            style="arc", outline=_ORBIT_HEAD, width=4,
-        )
-
-    def _update_orbit(self, dt: float) -> None:
-        if not self._orbit_on:
+    def _show_trash(self) -> None:
+        if self._trash_win is not None:
             return
-        self._orbit_angle = (self._orbit_angle + ORBIT_SPEED * dt) % 360.0
-        head = self._orbit_angle
-        # Tk angles grow clockwise on screen (y-down); trail sits behind head
-        for i, item in enumerate(self._orbit_trail):
-            lag = (i + 1) * (ORBIT_ARC * 0.55)
-            self.canvas.itemconfig(
-                item,
-                start=(head - lag - ORBIT_ARC * 0.5) % 360,
-                extent=ORBIT_ARC * 0.5,
-            )
-        self.canvas.itemconfig(
-            self._orbit_head, start=head % 360, extent=ORBIT_ARC
+        sw, sh = _primary_screen()
+        tx = (sw - TRASH_SIZE) // 2
+        ty = sh - TRASH_BOTTOM_MARGIN - TRASH_SIZE
+        self._trash_center = (tx + TRASH_SIZE // 2, ty + TRASH_SIZE // 2)
+
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.attributes("-transparentcolor", _TRANSPARENT_HEX)
+        win.configure(bg=_TRANSPARENT_HEX)
+        win.attributes("-alpha", 0.94)
+        win.geometry(f"{TRASH_SIZE}x{TRASH_SIZE}+{tx}+{ty}")
+
+        lbl = tk.Label(
+            win,
+            image=self._trash_img_idle,
+            bg=_TRANSPARENT_HEX,
+            bd=0,
+            highlightthickness=0,
+        )
+        lbl.pack(fill="both", expand=True)
+
+        self._trash_win = win
+        self._trash_label = lbl
+        self._in_trash = False
+        # Keep the dragged cloud above the trash zone
+        self.root.lift()
+
+    def _style_trash(self, active: bool) -> None:
+        if self._trash_label is None:
+            return
+        self._trash_label.configure(
+            image=self._trash_img_active if active else self._trash_img_idle
         )
 
-    # ---- fluid blob ----
+    def _hide_trash(self) -> None:
+        if self._trash_win is not None:
+            try:
+                self._trash_win.destroy()
+            except Exception:
+                pass
+        self._trash_win = None
+        self._trash_label = None
+        self._in_trash = False
 
-    def _perimeter_point(self, s: float) -> tuple[float, float]:
-        """Point at distance s along the inset perimeter path, clockwise
-        from top-left (same ordering as _arc_pos)."""
-        w, h = self.w, self.h
-        m = BLOB_MARGIN
-        P = self.perimeter
-        s %= P
-        if s < w:
-            return m + s, m
-        s -= w
-        if s < h:
-            return w - m, m + s
-        s -= h
-        if s < w:
-            return w - m - s, h - m
-        s -= w
-        return m, h - m - s
+    def _close_overlay(self) -> None:
+        self._hide_trash()
+        for p in (state.state_dir() / "overlay.lock", state.state_dir() / "overlay.alive"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        self.root.destroy()
 
-    def _blob_coords(self, cx: float, cy: float, radius: float,
-                     phase: float) -> list[float]:
-        """Deformed ellipse: radial modulation with traveling sine waves
-        makes the shape wobble like liquid water."""
-        pts: list[float] = []
-        for k in range(BLOB_POINTS):
-            th = 2 * math.pi * k / BLOB_POINTS
-            wob = (
-                0.17 * math.sin(3 * th + phase * 1.9)
-                + 0.11 * math.sin(5 * th - phase * 2.6)
-                + 0.07 * math.sin(8 * th + phase * 3.4)
-            )
-            r = radius * (1 + wob)
-            pts.extend((cx + r * math.cos(th), cy + r * 0.8 * math.sin(th)))
-        return pts
+    def _on_press(self, event: tk.Event) -> None:
+        self._dragging = True
+        self._drag_offset = (event.x_root - self._win_x, event.y_root - self._win_y)
+        self._show_trash()
 
-    def _build_blob(self) -> None:
-        c = self.canvas
-        # glow -> mid -> core, so the bright core sits on top
-        self._blob_glow = c.create_polygon(0, 0, 0, 0, fill=_BLOB_GLOW, outline="")
-        self._blob_mid = c.create_polygon(0, 0, 0, 0, fill=_BLOB_MID, outline="")
-        self._blob_core = c.create_polygon(0, 0, 0, 0, fill=_BLOB_CORE, outline="")
+    def _on_drag(self, event: tk.Event) -> None:
+        if not self._dragging:
+            return
+        vx, vy, vw, vh = _virtual_screen()
+        raw_x = event.x_root - self._drag_offset[0]
+        raw_y = event.y_root - self._drag_offset[1]
+        raw_cx = raw_x + self.win_size / 2.0
+        raw_cy = raw_y + self.win_size / 2.0
 
-    def _update_blob(self, dt: float) -> None:
-        self._blob_s += BLOB_SPEED * dt
-        self._blob_t += dt
-        cx, cy = self._perimeter_point(self._blob_s)
-        phase = self._blob_t
-        c = self.canvas
-        c.coords(self._blob_glow, *self._blob_coords(cx, cy, BLOB_RADIUS * 1.55, phase))
-        c.coords(self._blob_mid, *self._blob_coords(cx, cy, BLOB_RADIUS * 1.18, phase * 1.3 + 1.1))
-        c.coords(self._blob_core, *self._blob_coords(cx, cy, BLOB_RADIUS * 0.82, phase * 0.8 + 2.2))
+        tcx, tcy = self._trash_center
+        mag_cx, mag_cy, in_trash = _magnet_position(raw_cx, raw_cy, tcx, tcy)
 
-    def _wave_lit_ids(self) -> set[int]:
-        """Item ids inside the illumination window around the wave head."""
-        head = self._wave_t % self.perimeter
-        P = self.perimeter
-        q0 = (head - WAVE_WINDOW) % P
-        q1 = (head + WAVE_WINDOW) % P
-        spans = [(q0, q1)] if q0 <= q1 else [(q0, P), (0.0, q1)]
-        ids = set()
-        for r0, r1 in spans:
-            i0 = bisect.bisect_left(self._ss, r0)
-            i1 = bisect.bisect_right(self._ss, r1)
-            for e in self._hexes[i0:i1]:
-                ids.add(e["item"])
-        return ids
+        if in_trash != self._in_trash:
+            self._in_trash = in_trash
+            self._style_trash(in_trash)
 
-    def _apply_wave(self, lit_ids: set[int]) -> None:
-        c = self.canvas
-        # turn off previously lit hexagons that are no longer lit
-        for item in self._lit - lit_ids:
-            e = self._by_item[item]
-            if e["filled"]:
-                c.itemconfig(item, fill=_FILL_DIM)
-            else:
-                c.itemconfig(item, outline=_LINE_DIM)
-            e["lit"] = False
-        # turn on newly lit hexagons
-        for item in lit_ids - self._lit:
-            e = self._by_item[item]
-            if e["filled"]:
-                c.itemconfig(item, fill=_FILL_LIT)
-            else:
-                c.itemconfig(item, outline=_LINE_LIT)
-            e["lit"] = True
-        self._lit = lit_ids
+        new_x = _clamp(int(round(mag_cx - self.win_size / 2.0)), vx, vx + vw - self.win_size)
+        new_y = _clamp(int(round(mag_cy - self.win_size / 2.0)), vy, vy + vh - self.win_size)
+        self._win_x, self._win_y = new_x, new_y
+        self.root.geometry(f"+{new_x}+{new_y}")
 
-    @property
-    def _by_item(self) -> dict[int, dict]:
-        if not hasattr(self, "_by_item_cache"):
-            self._by_item_cache = {e["item"]: e for e in self._hexes}
-        return self._by_item_cache
+    def _on_release(self, _event: tk.Event) -> None:
+        self._dragging = False
+        if self._in_trash:
+            self._close_overlay()
+        else:
+            self._hide_trash()
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -345,44 +404,32 @@ class HexOverlay:
 
         age = state.activity_age()
         active = age is not None and age < ACTIVE_SECONDS
-        target = 1.0 if active else 0.0
 
         if active and not self._was_active:
             _chime()
         self._was_active = active
-        self._update_status()
+
+        target_alpha = ACTIVE_ALPHA if active else IDLE_ALPHA
         step = FADE_SPEED * dt
-        if self.fade < target:
-            self.fade = min(target, self.fade + step)
-        else:
-            self.fade = max(target, self.fade - step)
+        if self._alpha < target_alpha:
+            self._alpha = min(target_alpha, self._alpha + step)
+        elif self._alpha > target_alpha:
+            self._alpha = max(target_alpha, self._alpha - step)
+        self.root.attributes("-alpha", self._alpha)
 
-        if self.fade <= 0.002:
-            if float(self.root.attributes("-alpha")) != 0.0:
-                self.root.attributes("-alpha", 0.0)
-                # reset lit state so the wave restarts cleanly next time
-                if self._lit:
-                    self._apply_wave(set())
-        else:
-            self._wave_t += WAVE_SPEED * dt
-            shimmer = 1.0 + SHIMMER * math.sin((now - self._t0) * 2.4)
-            self.root.attributes("-alpha", self.fade * MAX_ALPHA * shimmer)
-            if self._hexes:
-                self._apply_wave(self._wave_lit_ids())
-            self._update_orbit(dt)
-            self._update_blob(dt)
+        if self.frames:
+            self._frame_idx = (self._frame_idx + 1) % len(self.frames)
+            self.label.configure(image=self.frames[self._frame_idx])
 
-        self.root.after(TICK_MS, self._tick)
-
-    def _update_status(self) -> None:
-        text = state.read_status()
-        if text != self._status_text:
-            self._status_text = text
-            label = f"handson: {text}" if text else ""
-            self.canvas.itemconfig(self._status_item, text=label)
+        delay = self.frame_ms if active else int(self.frame_ms * 1.4)
+        self.root.after(delay, self._tick)
 
     def run(self) -> None:
         self.root.mainloop()
+
+
+# Backwards-compatible alias if imported externally
+HexOverlay = CloudOverlay
 
 
 def _chime() -> None:
@@ -414,4 +461,4 @@ def main() -> None:
     if not state._acquire_overlay_lock():
         return
     threading.Thread(target=_heartbeat, daemon=True).start()
-    HexOverlay().run()
+    CloudOverlay().run()

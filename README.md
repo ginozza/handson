@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="src/handson/assets/handson-cloud.svg" alt="Handson Cloud Icon" width="112" />
+
 # Handson
 
 **Give any AI agent hands on your computer.**
@@ -40,17 +42,19 @@ everywhere.
 
 ## Control indicator
 
-Whenever an agent is driving the machine through Handson, a **fluid blue
-blob** glides around the screen edges — an oval that wobbles like
-liquid water, emits a soft glow, and travels the perimeter like a wave.
-It fades in while calls are fresh and fades out a couple of seconds
-after the last action. The overlay is always-on-top, click-through,
-never steals focus, shows the current action (`handson: <tool>`) and
-plays a soft chime when taking control.
+Whenever an agent is driving the machine through Handson, a **cloud
+icon with a hand** appears on the right side of the screen — similar to
+Skype's cloud design but with a hand symbol representing Handson. The
+cloud pulses with a brighter blue when active and fades when idle. It's
+draggable so you can reposition it. The overlay is always-on-top, shows
+the current action (`handson: <tool>`) and plays a soft chime when taking
+control.
 
-Two older indicators are kept in the code but hidden by default —
-re-enable with `HANDSON_HEXAGONS=1` (green honeycomb border with an
-illumination wave) or `HANDSON_ORBIT=1` (orbiting arc at bottom-center).
+Four alternative indicators are kept in the code but hidden by default —
+re-enable with `HANDSON_GRADIENT=1` (full-screen blue-purple gradient),
+`HANDSON_BLOB=1` (traveling blue oval), `HANDSON_HEXAGONS=1` (green
+honeycomb border with illumination wave), or `HANDSON_ORBIT=1` (orbiting
+arc at bottom-center).
 
 The overlay runs as a detached background process (`handson overlay`) that is
 auto-started by `handson call`, `handson serve` and `handson http`. Disable it
@@ -264,6 +268,9 @@ Environment variables:
 | `HANDSON_SHOTS_DIR` | `%TEMP%\handson\shots` | Where `screenshot` saves PNGs |
 | `HANDSON_STATE_DIR` | `~\.handson` | Activity/overlay/audit state files |
 | `HANDSON_OVERLAY` | on | Set to `0` to disable all indicators |
+| `HANDSON_CLOUD` | on | Set to `0` to disable the cloud icon |
+| `HANDSON_GRADIENT` | off | Set to `1` for the full-screen gradient |
+| `HANDSON_BLOB` | off | Set to `1` for the traveling blue oval |
 | `HANDSON_HEXAGONS` | off | Set to `1` for the green honeycomb border |
 | `HANDSON_ORBIT` | off | Set to `1` for the orbiting arc indicator |
 | `HANDSON_HTTP_TOKEN` | — | Bearer token required by the HTTP API |

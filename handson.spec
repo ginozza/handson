@@ -6,7 +6,7 @@
 
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = collect_data_files('rapidocr_onnxruntime')
+datas = collect_data_files('rapidocr_onnxruntime') + [('src/handson/assets/handson-halo.gif', 'handson/assets')]
 
 a = Analysis(
     ['src/handson/__main__.py'],

@@ -22,6 +22,29 @@ def press_key(key: str, presses: int = 1, interval: float = 0.1) -> dict:
     return {"key": key, "presses": presses}
 
 
+def key_down(key: str) -> dict:
+    """Press and hold a key until key_up is called."""
+    pyautogui.keyDown(key)
+    return {"down": key}
+
+
+def key_up(key: str) -> dict:
+    """Release a held key."""
+    pyautogui.keyUp(key)
+    return {"up": key}
+
+
+def press_and_hold(key: str, duration: float = 0.5) -> dict:
+    """Hold a key down for duration seconds (0.05-10.0), then release."""
+    secs = max(0.05, min(float(duration), 10.0))
+    pyautogui.keyDown(key)
+    try:
+        time.sleep(secs)
+    finally:
+        pyautogui.keyUp(key)
+    return {"key": key, "held_seconds": secs}
+
+
 def hotkey(keys: list[str]) -> dict:
     """Press a key combination, e.g. keys=["ctrl", "c"]."""
     pyautogui.hotkey(*keys)

@@ -171,18 +171,9 @@ def test_wait_for_file_exists(state_dir, tmp_path):
 
 # ---------- overlay math ----------
 
-def test_arc_pos_ordering():
-    from handson.overlay import _arc_pos
+def test_cloud_overlay_clamp():
+    from handson.overlay import _clamp
 
-    w, h = 100, 50
-    # top edge positions increase left->right, then right edge, etc.
-    assert _arc_pos(10, 0, w, h) < _arc_pos(90, 0, w, h)
-    assert _arc_pos(100, 10, w, h) > _arc_pos(90, 0, w, h)  # right edge after top
-    assert _arc_pos(0, 25, w, h) > _arc_pos(100, 40, w, h)  # left edge last
-
-
-def test_hex_points():
-    from handson.overlay import _hex_points
-
-    pts = _hex_points(0, 0, 10, 18)
-    assert len(pts) == 12
+    assert _clamp(-5, 0, 100) == 0
+    assert _clamp(150, 0, 100) == 100
+    assert _clamp(42, 0, 100) == 42
